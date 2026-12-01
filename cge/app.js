@@ -935,7 +935,7 @@
     const dragHandle = (node, onMove, onDrop) => {
       node.addEventListener("pointerdown", (event) => {
         event.preventDefault();
-        node.setPointerCapture(event.pointerId);
+        try { node.setPointerCapture(event.pointerId); } catch (error) { /* the drag still works while the pointer stays on the handle */ }
         hideHover();
         const move = (e) => onMove(pointerIndex(e));
         const up = (e) => {
