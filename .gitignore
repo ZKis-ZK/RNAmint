@@ -9,3 +9,6 @@ download_images.sh
 _archive/
 _tools/
 images/_archive/
+
+# Python cache
+__pycache__/

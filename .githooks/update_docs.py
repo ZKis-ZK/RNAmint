@@ -26,6 +26,7 @@ PAGES = [  # (file, public URL, in sitemap)
     ("team/index.html",     "https://rnamint.com/team/",     True),
     ("contact/index.html",  "https://rnamint.com/contact/",  True),
     ("zoltan/index.html",   "https://rnamint.com/zoltan/",   False),
+    ("cge/index.html",      "https://rnamint.com/cge/",      False),
     ("404.html",            "https://rnamint.com/404.html",  False),
 ]
 

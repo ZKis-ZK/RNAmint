@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- The page may load code from this site and from the pinned Pyodide files only,
+       and may not send data anywhere. Files are read and analysed in the browser. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://cdn.jsdelivr.net 'wasm-unsafe-eval'; connect-src 'self' https://cdn.jsdelivr.net; worker-src blob:; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'">
+  <meta name="robots" content="noindex">
+  <title>CGE integrity | RNA MINT</title>
+  <meta name="description" content="RNA integrity from capillary gel electrophoresis electropherograms (Agilent ProSize exports) by Gaussian peak fitting. For mRNA, saRNA and circRNA. Files are analysed in your browser and are not uploaded.">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="cge.css">
+  <link rel="canonical" href="https://rnamint.com/cge/">
+</head>
+<body class="cge-page">
+  <header class="site-header">
+    <div class="container header-top">
+      <a href="/" class="site-brand">
+        <img src="/images/RNA_Mint_Logo_8.webp" alt="RNA MINT — RNA Manufacturing Innovation Team">
+      </a>
+      <nav class="site-nav">
+        <a href="/">About</a>
+        <a href="/research/">Research</a>
+        <a href="/team/">Team</a>
+        <a href="/contact/">Contact</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="cge-main">
+    <section class="cge-intro">
+      <div>
+        <p class="eyebrow">Analysis tool <span class="cge-beta" id="version-tag">beta</span></p>
+        <h1>RNA integrity from CGE electropherograms</h1>
+        <p class="cge-lede">Drop the electropherogram CSV files exported from ProSize. The tool finds the peaks, fits them and
+          reports the share of the RNA that is in the main peak, for mRNA, saRNA and circRNA.</p>
+      </div>
+      <p class="cge-privacy" id="privacy-note">
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.3 8 11 4.6-1.700 8-6 8-11V5l-8-3Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="m8.500 12 2.500 2.500 4.500-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span>Your files stay on your computer. They are read and analysed in this browser tab and are not uploaded.</span>
+      </p>
+    </section>
+
+    <section class="cge-drop" id="drop-zone" tabindex="0" role="button" aria-label="Choose electropherogram files">
+      <input type="file" id="file-input" accept=".csv,text/csv" multiple hidden>
+      <p class="cge-drop-title">Drop ProSize electropherogram files here</p>
+      <p class="cge-drop-sub">or <button type="button" class="link-button" id="choose-button">choose files</button>
+        · <button type="button" class="link-button" id="demo-button">try with example data</button></p>
+      <p class="cge-drop-hint">In ProSize: export the electropherogram as CSV with the size (nt) on the x-axis.</p>
+    </section>
+
+    <p class="cge-status" id="engine-status" role="status" aria-live="polite">Loading the analysis engine…</p>
+    <div class="cge-messages" id="messages" aria-live="polite"></div>
+
+    <section class="cge-work" id="workspace" hidden>
+      <div class="cge-toolbar">
+        <label class="field">
+          <span>RNA type</span>
+          <select id="type-all">
+            <option value="auto">Guess for each sample</option>
+            <option value="mRNA">mRNA (all samples)</option>
+            <option value="saRNA">saRNA (all samples)</option>
+            <option value="circRNA">circRNA (all samples)</option>
+          </select>
+        </label>
+        <div class="cge-toolbar-right">
+          <button type="button" class="cge-button quiet" id="settings-button" aria-expanded="false" aria-controls="settings-panel">Settings</button>
+          <button type="button" class="cge-button quiet" id="report-button">Print report</button>
+          <button type="button" class="cge-button" id="csv-button">Download results (CSV)</button>
+        </div>
+      </div>
+
+      <form class="cge-settings" id="settings-panel" hidden>
+        <fieldset>
+          <legend>Analysis window</legend>
+          <label class="field"><span>From (× main-peak size)</span>
+            <input type="number" id="set-window-lower" min="0" max="0.95" step="0.005" placeholder="lower marker"></label>
+          <label class="field"><span>To (× main-peak size)</span>
+            <input type="number" id="set-window-upper" min="1.02" max="20" step="0.005" placeholder="by RNA type"></label>
+          <p class="hint">Empty = the default: from the end of the lower marker to 1.175 × the main-peak size (3 × for circRNA).</p>
+        </fieldset>
+        <fieldset>
+          <legend>Peaks</legend>
+          <label class="check"><input type="checkbox" id="set-neighbours"> <span>Fit the other peaks and shoulders (deconvolution)</span></label>
+          <label class="field"><span>Smallest peak to fit (% of main peak)</span>
+            <input type="number" id="set-prominence" min="1" max="50" step="1"></label>
+          <label class="field"><span>Fit the width above (% of peak height)</span>
+            <input type="number" id="set-fit-level" min="20" max="90" step="5"></label>
+        </fieldset>
+        <fieldset>
+          <legend>Areas and limits</legend>
+          <label class="field"><span>Areas are taken over</span>
+            <select id="set-area-axis">
+              <option value="time">migration time (as ProSize does)</option>
+              <option value="size">size (nt)</option>
+            </select></label>
+          <label class="field"><span>Ignore sizes below (nt, 0 = automatic)</span>
+            <input type="number" id="set-min-size" min="0" max="1000" step="5"></label>
+          <label class="field"><span>No peak if lower than (RFU)</span>
+            <input type="number" id="set-min-peak" min="0" max="100000" step="5"></label>
+        </fieldset>
+        <div class="cge-settings-foot">
+          <button type="button" class="cge-button quiet" id="settings-reset">Back to defaults</button>
+          <span class="hint">Settings apply to all samples and are remembered on this computer.</span>
+        </div>
+      </form>
+
+      <div class="cge-panes">
+        <div class="cge-list cge-card">
+          <div class="cge-list-scroll">
+            <table class="cge-table" id="sample-table">
+              <thead>
+                <tr><th scope="col" class="col-status">Status</th><th scope="col">Well</th><th scope="col">Sample</th><th scope="col">RNA type</th><th scope="col" class="num">Peak (nt)</th><th scope="col" class="num">Integrity (%)</th></tr>
+              </thead>
+              <tbody id="sample-rows"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="cge-detail cge-card" id="detail">
+          <div class="cge-detail-head">
+            <div>
+              <h2 id="detail-title">Select a sample</h2>
+              <p class="cge-detail-sub" id="detail-sub"></p>
+            </div>
+            <div class="cge-figure" id="detail-figure" hidden>
+              <span class="cge-figure-value" id="detail-value"></span>
+              <span class="cge-figure-label" id="detail-value-label">integrity</span>
+            </div>
+          </div>
+          <div class="cge-flags" id="detail-flags"></div>
+
+          <div class="cge-plot-tools" id="plot-tools" hidden>
+            <div class="segmented" role="group" aria-label="Horizontal range">
+              <button type="button" data-view="window" class="on">Analysis window</button>
+              <button type="button" data-view="all">Whole trace</button>
+            </div>
+            <div class="segmented" role="group" aria-label="Vertical zoom">
+              <button type="button" data-zoom="1" class="on">1×</button>
+              <button type="button" data-zoom="5">5×</button>
+              <button type="button" data-zoom="25">25×</button>
+            </div>
+            <span class="spacer"></span>
+            <button type="button" class="cge-button quiet" id="reset-sample" hidden>Undo my changes</button>
+            <button type="button" class="cge-button quiet" id="png-button">Download plot (PNG)</button>
+          </div>
+
+          <div class="cge-plot-wrap" id="plot-wrap">
+            <svg id="plot" class="cge-plot" role="img" aria-label="Electropherogram with fitted peaks"></svg>
+            <div class="cge-tooltip" id="tooltip" hidden></div>
+          </div>
+          <ul class="cge-legend" id="legend" hidden>
+            <li><span class="key key-line key-trace"></span>Measured signal</li>
+            <li><span class="key key-fill key-main"></span>Main peak (fitted)</li>
+            <li><span class="key key-fill key-other"></span>Other peaks (fitted)</li>
+            <li><span class="key key-line key-fit"></span>Sum of the fitted peaks</li>
+            <li><span class="key key-line key-base"></span>Baseline</li>
+            <li><span class="key key-band"></span>Analysis window</li>
+          </ul>
+          <p class="hint" id="plot-hint" hidden>Drag the edges of the window or the two baseline points to change them. Double-click a peak to make it the main peak.
+            The x-axis is linear in migration time and labelled in nt.</p>
+
+          <div id="peak-block" hidden>
+            <h3>Peaks in the window</h3>
+            <table class="cge-table cge-peaks">
+              <thead><tr><th scope="col">Peak</th><th scope="col" class="num">Size (nt)</th><th scope="col" class="num">Height (RFU)</th><th scope="col" class="num">Width, FWHM (nt)</th><th scope="col" class="num">Share of total (%)</th><th scope="col"></th></tr></thead>
+              <tbody id="peak-rows"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="cge-about">
+      <details>
+        <summary>How the integrity is calculated</summary>
+        <ol>
+          <li><strong>Axis.</strong> The trace is analysed against migration time (the data points are evenly spaced in time).
+            Peaks of one RNA species are close to Gaussian on this axis. Sizes in nt are used to place the limits and to report the results.</li>
+          <li><strong>Main peak.</strong> The tallest peak after the lower marker. You can pick another peak.</li>
+          <li><strong>Window.</strong> From the end of the lower marker to 1.175 × the main-peak size (3 × for circRNA, so that the neighbouring peaks are included).</li>
+          <li><strong>Baseline.</strong> A straight line through the quietest point before the main peak and the quietest point after the window.</li>
+          <li><strong>Peak fitting.</strong> Each peak is fitted with a Gaussian that keeps the measured height of the peak:
+            it is centred on the top, has the height of the top, and takes its width from the upper part of the peak.
+            Overlapping peaks are fitted one at a time after subtracting the others, until the result is stable.
+            Broad humps of fragments are not fitted. They stay in the total area.</li>
+          <li><strong>Integrity.</strong> Area of the main-peak Gaussian ÷ total area of the baseline-corrected signal in the window × 100.</li>
+        </ol>
+        <p>A peak of a single RNA species is not exactly Gaussian. On the RNA ladder, the fitted Gaussian holds about 89 to 96 % of the area of a peak, so a sample with no fragments at all reads slightly below 100 %.</p>
+        <p>The RNA type is guessed from the sample name first ("circ", "sa", "mRNA"), then from the size of the main peak (7,000 nt or more: saRNA).
+          A second peak next to the main peak is marked "check", as possible circRNA. Check the guess and correct it in the table.</p>
+      </details>
+      <details>
+        <summary>About this tool</summary>
+        <p>Written at the University of Sheffield (RNA Manufacturing Innovation Team). The code is open source under the MIT licence:
+          <a href="https://github.com/ZKis-ZK/RNAmint/tree/main/cge" rel="noopener">github.com/ZKis-ZK/RNAmint/tree/main/cge</a>.</p>
+        <p>The analysis runs in your browser with <a href="https://pyodide.org/" rel="noopener">Pyodide</a>. The page downloads the analysis software and nothing else. It sends no data.</p>
+        <p>This is a beta version. Check the fits in the plots before you use the numbers.</p>
+        <p id="about-version"></p>
+      </details>
+    </section>
+  </main>
+
+  <div id="print-report" class="print-only" aria-hidden="true"></div>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <a href="/" class="footer-logo-wrap">
+        <img src="/images/RNA_Mint_Logo_9.webp" alt="RNA MINT" class="footer-logo">
+      </a>
+      <div class="footer-center">
+        <p class="footer-uos-name">University of Sheffield</p>
+        <p class="footer-uos-dept">School of Chemical, Materials and Biological Engineering</p>
+      </div>
+      <img src="/images/university-of-sheffield.webp" alt="University of Sheffield" class="uos-logo">
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
