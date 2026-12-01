@@ -337,11 +337,29 @@
 .cge-legend li { display: inline-flex; align-items: center; }
 
 .key { display: inline-block; flex: none; margin-right: 0.4rem; vertical-align: middle; }
+.key-icon { flex: none; margin-right: 0.4rem; vertical-align: middle; }
+.key-prosize { width: 12px; height: 12px; background: rgba(41, 51, 63, 0.13); border-bottom: 1px dashed #29333f; }
+
+/* what the plot shows */
+.show-group { display: inline-flex; align-items: center; gap: 0.4rem 0.9rem; flex-wrap: wrap; font-size: 0.8rem; font-weight: 700; color: var(--muted-strong); }
+.show-group .check { font-size: 0.8rem; align-items: center; cursor: pointer; }
+.show-group .check input { margin-top: 0; }
+.show-group .check.off { color: #a9b5bd; cursor: help; }
+
+/* names of peaks */
+.peak-name-cell { white-space: nowrap; }
+.cge-page input.peak-name {
+  width: 11.5rem; max-width: 100%; height: 1.9rem; padding: 0 0.4rem; border: 1px solid transparent; border-radius: var(--radius-sm);
+  background: transparent; color: inherit; font: inherit;
+}
+.cge-page input.peak-name:hover { border-color: var(--line); background: var(--surface); }
+.cge-page input.peak-name:focus { border-color: var(--brand-deep); background: var(--surface); }
+.th-note { font-weight: 500; color: var(--muted); text-transform: none; letter-spacing: 0; }
 .key-line { width: 16px; height: 0; border-top: 2px solid; }
 .key-fill { width: 12px; height: 12px; border-radius: 2px; }
 .key-band { width: 12px; height: 12px; border-radius: 2px; background: #e9f4f2; border: 1px solid #4a8880; }
 .key-trace { border-color: #29333f; }
-.key-fit { border-color: #00b894; }
+.key-fit { border-color: #5b6b7a; border-top-width: 3px; }
 .key-base { border-color: #7c8b98; }
 .key-main { background: rgba(37, 125, 224, 0.45); }
 .key-other { background: rgba(244, 114, 48, 0.45); }

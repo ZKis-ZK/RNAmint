@@ -27,6 +27,8 @@ function run(message) {
         ? core.web_analyse(message.fileId, settings, overrides)
         : core.web_analyse(message.fileId, settings, overrides, message.column));
     }
+    case "peaktable":
+      return JSON.parse(core.web_peak_table(message.fileName, message.text));
     case "forget":
       core.web_forget(message.fileId);
       return {};

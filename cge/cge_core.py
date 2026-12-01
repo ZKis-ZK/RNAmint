@@ -42,7 +42,7 @@ import re
 
 import numpy as np
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"      # third number: page features only; the method and the results are those of 0.2.0
 
 RNA_TYPES = ("mRNA", "saRNA", "circRNA")
 
@@ -180,6 +180,93 @@ def parse_prosize_csv(text, file_name=""):
     if not traces:
         raise ValueError("The file has no signal columns.")
     return {"file": file_name, "axis": axis, "axis_label": header[0], "x": data[:, 0], "traces": traces}
+
+
+def is_peak_table(text):
+    """True if the text is a ProSize peak table, not an electropherogram."""
+    return "Peak ID" in text[:5000]
+
+
+def parse_prosize_peak_table(text, file_name=""):
+    """Read a ProSize "Peak Table" export: the peaks that ProSize found in each well.
+
+    ProSize writes it either as one block per well (a line with the well and
+    the sample name, then a header line that starts with "Peak ID") or as one
+    table with the well in the first column.
+
+    Returns {"file": name, "wells": {well: {"sample": name, "peaks": [...]}}}.
+    Each peak has size_nt, percent (relative concentration, None for markers),
+    from_nt and to_nt (None in exports without peak limits), rfu and marker
+    ("LM", "UM" or "").
+    """
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    counts = {d: text[:5000].count(d) for d in (",", ";", "\t")}
+    delimiter = max(counts, key=counts.get)
+    decimal_comma = delimiter == ";"
+    rows = [[c.strip() for c in row] for row in csv.reader(io.StringIO(text), delimiter=delimiter)]
+    is_well = re.compile(r"^[A-Ha-h]\d{1,2}$")
+    wells = {}
+    current = None
+    columns = {}
+    for i, cells in enumerate(rows):
+        if not cells or not cells[0]:
+            continue
+        lowered = [c.lower() for c in cells]
+        if "peak id" in lowered:
+            # header line: where the columns are
+            columns = {"id": lowered.index("peak id")}
+            for j, low in enumerate(lowered):
+                if low == "well":
+                    columns["well"] = j
+                elif low.startswith("sample"):
+                    columns["sample"] = j
+                elif low.startswith("size"):
+                    columns["size"] = j
+                elif low.startswith("percent") or low.startswith("% (conc"):
+                    columns["percent"] = j
+                elif low.startswith("from"):
+                    columns["from"] = j
+                elif low.startswith("to (") or low == "to":
+                    columns["to"] = j
+                elif low == "rfu":
+                    columns["rfu"] = j
+            continue
+        following = rows[i + 1] if i + 1 < len(rows) else []
+        if is_well.match(cells[0]) and following and following[0].lower() == "peak id":
+            # block layout: the well and the sample name stand on their own line
+            current = wells.setdefault(cells[0].upper(), {"sample": cells[1] if len(cells) > 1 else "", "peaks": []})
+            continue
+        if "size" not in columns:
+            continue
+        if "well" in columns:
+            if not is_well.match(cells[columns["well"]]):
+                continue
+            sample = cells[columns["sample"]] if columns.get("sample", 99) < len(cells) else ""
+            current = wells.setdefault(cells[columns["well"]].upper(), {"sample": sample, "peaks": []})
+        if current is None or columns["id"] >= len(cells) or not cells[columns["id"]].isdigit():
+            continue
+
+        def cell(key):
+            j = columns.get(key)
+            if j is None or j >= len(cells):
+                return None
+            value = _to_float(re.sub(r"\(.*?\)", "", cells[j]), decimal_comma)
+            return value if math.isfinite(value) else None
+
+        size_text = cells[columns["size"]].upper() if columns["size"] < len(cells) else ""
+        size = cell("size")
+        if size is None:
+            continue
+        percent = cell("percent")
+        marker = "LM" if "(LM)" in size_text else "UM" if "(UM)" in size_text else ""
+        if not marker and percent is None and size <= LM_SEARCH_NT:
+            marker = "LM"          # the one-table layout does not tag the lower marker
+        current["peaks"].append({"size_nt": size, "percent": None if marker else percent,
+                                 "from_nt": cell("from"), "to_nt": cell("to"), "rfu": cell("rfu"), "marker": marker})
+    if not wells:
+        raise ValueError("No wells found. Export the peak table from ProSize as a CSV file.")
+    return {"file": file_name, "wells": wells}
 
 
 # ----------------------------------------------------------------------------
@@ -913,6 +1000,11 @@ def web_analyse(file_id, settings_json="{}", overrides_json="{}", only_column=No
         parsed = dict(parsed)
         parsed["traces"] = [t for t in parsed["traces"] if t["column"] == only_column]
     return json.dumps(_clean(analyse_parsed(parsed, settings, overrides)))
+
+
+def web_peak_table(file_name, text):
+    """Read a ProSize peak table. Returns its wells and peaks as JSON."""
+    return json.dumps(_clean(parse_prosize_peak_table(text, file_name)))
 
 
 def web_forget(file_id):

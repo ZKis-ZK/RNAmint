@@ -129,6 +129,26 @@ def main():
         check(False, "a file that is not an electropherogram is refused")
     except ValueError:
         check(True, "a file that is not an electropherogram is refused")
+
+    # ProSize peak tables, in the two layouts that ProSize writes
+    table = ("\ufeff,,,,,,,,\r\n\"B1\",\"eGFP 1\",,,,,,,\r\n"
+             "Peak ID,Size (nt),Concentration (ng/uL),Percent relative concentration,nmole/L,From (nt),To (nt),RFU,Notes\r\n"
+             "1,15 (LM),0.4875,,92.2,0,47,3111,\r\n2,194,0.4796,0.5,7.69,157,207,112,\r\n3,1048,77.2380,86.3,228.9,916,1501,28584,\r\n"
+             " ,TIC: ,89.5,ng/uL,,,,,\r\n,,,,,,,,\r\nB2,Sample 2,,,,,\r\n"
+             "Peak ID,Size (nt),% (Conc.) (ng/uL),nmole/L,ng/ul,RFU\r\n1,15 (LM),,92.2,0.5,3000\r\n2,1040,100.0,10.1,5.5,2500\r\n")
+    check(cc.is_peak_table(table) and not cc.is_peak_table(cc.demo_csv()), "a peak table is told apart from an electropherogram")
+    wells = cc.parse_prosize_peak_table(table, "x Peak Table.csv")["wells"]
+    b1, b2 = wells["B1"]["peaks"], wells["B2"]["peaks"]
+    check(len(b1) == 3 and b1[0]["marker"] == "LM" and b1[0]["percent"] is None
+          and b1[2] == {"size_nt": 1048.0, "percent": 86.3, "from_nt": 916.0, "to_nt": 1501.0, "rfu": 28584.0, "marker": ""},
+          "a ProSize peak table with peak limits is read")
+    check(len(b2) == 2 and b2[1]["size_nt"] == 1040.0 and b2[1]["percent"] == 100.0 and b2[1]["from_nt"] is None and b2[1]["rfu"] == 2500.0,
+          "a ProSize peak table without peak limits is read")
+    flat = ("Well,Sample ID,Peak ID,Size (nt),% (Conc.) (ng/uL),nmole/L,ng/ul,RFU,TIC (ng/ul)\r\n"
+            "F1,Run1,1,15,,106.0,0.52,753,216.5\r\nF1,Run1,2,1040,88.7,574.4,192.1,12284,216.5\r\nF1,Run1,,,,,,,216.5\r\nF2,Run2,1,15,,106.0,0.52,952,203.6\r\n")
+    wells = cc.parse_prosize_peak_table(flat)["wells"]
+    check(sorted(wells) == ["F1", "F2"] and wells["F1"]["sample"] == "Run1" and wells["F1"]["peaks"][0]["marker"] == "LM"
+          and wells["F1"]["peaks"][1]["percent"] == 88.7, "a ProSize peak table written as one table is read")
     print("All checks passed.")
 
 

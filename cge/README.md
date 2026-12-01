@@ -10,6 +10,21 @@ The user drops electropherogram CSV files exported from Agilent ProSize (Fragmen
 peaks, fits them with one fixed method, and reports the share of the RNA signal that is in the main peak. Each
 fit is drawn over the measured trace, so the user can check it and correct it.
 
+## What the page offers
+
+- **What the plot shows.** Three boxes switch the measured signal, the peak fitting and the ProSize peaks on and off.
+- **ProSize peaks.** If the user adds the ProSize "Peak Table" CSV of a run next to its electropherogram file,
+  the peaks that ProSize found are drawn on the plot and listed in a table. The peak table gives the limits of
+  each peak; the shaded area is the signal between the limits, above a line that joins the trace at the limits
+  (ProSize's own baseline is not in its export). The three layouts of the peak table that occur in the
+  Sheffield archive are read (526 of 526 files).
+- **Names and colours of peaks.** Each fitted peak has its own colour (the main peak is always the first colour,
+  the others follow in order of size). The user can type a name for each peak. Names and colours are the same
+  in the plot, its legend, the peak table and the downloads. A name does not change the analysis.
+- **Downloads.** Results as an Excel file (sheets: Results, Peaks, ProSize peaks, Same sample name, Method) or
+  as CSV; the plot as TIFF (300 dpi), PNG or JPEG, with title and legend. The formats are chosen in Settings and
+  remembered in the browser. The Excel and TIFF files are written by the page itself, without a library.
+
 ## Privacy
 
 The files are read and analysed in the browser. They are not uploaded. The page has a content security policy
@@ -22,7 +37,7 @@ cdn.jsdelivr.net) and blocks it from sending data to any other address. The page
 |---|---|
 | `index.html` | The page |
 | `cge.css` | Styles of the tool (the header, footer and colours come from the site's `/styles.css`) |
-| `app.js` | Page logic: file handling, table, plots, drag handles, exports |
+| `app.js` | Page logic: file handling, table, plots, drag handles, peak names, downloads (Excel, CSV, TIFF, PNG, JPEG) |
 | `worker.js` | Runs the Python analysis in a web worker with Pyodide |
 | `cge_core.py` | The analysis. Plain Python, needs NumPy only. The same file runs in the browser and on a computer |
 | `tests/test_cge_core.py` | Checks of the analysis on artificial traces |
@@ -143,6 +158,8 @@ To open the page locally, start a web server in the repository root (`python3 -m
 
 ## Versions
 
-The version number is `VERSION` in `cge_core.py`. It is shown on the page and written to every exported table.
+The version number is `VERSION` in `cge_core.py`. The first two numbers name the method (0.2); the third number
+changes when only the page changes (0.2.1: what the plot shows, ProSize peaks, peak names and colours, Excel
+and TIFF downloads). It is shown on the page and written to every exported table.
 Pyodide is pinned to one release in `app.js` (`PYODIDE_URL`). A change of the method changes the results, so
 it gets a new version number, and samples that are to be compared should be analysed with the same version.

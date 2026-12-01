@@ -6,21 +6,31 @@
 
 (() => {
   const PYODIDE_URL = "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/";
-  const ASSETS = "0.2.0";      // added to the addresses of worker.js and cge_core.py, so that a browser never mixes versions
+  const ASSETS = "0.2.1";      // added to the addresses of worker.js and cge_core.py, so that a browser never mixes versions
   const SETTINGS_KEY = "cge-settings-v2";   // a new key with each new standard method: saved settings start from the standard again
+  const DOWNLOADS_KEY = "cge-downloads-v1";   // file formats of the downloads
   const REPLICATE_LIMIT = 5;                  // wells with the same name that differ by more than this many points are marked
   const SVG_NS = "http://www.w3.org/2000/svg";
   const FONT = "'Plus Jakarta Sans', Arial, Helvetica, sans-serif";
   const COLOR = {
-    trace: "#29333f", main: "#257de0", other: "#f47230", fit: "#00b894", base: "#7c8b98",
+    trace: "#29333f", fit: "#5b6b7a", base: "#7c8b98", prosize: "#29333f",
     band: "#e9f4f2", bandEdge: "#4a8880", grid: "#e7ecef", axis: "#b8c4cc", text: "#4a5a68", ink: "#29333f",
   };
+  // One colour for each fitted peak: the main peak is always the first, the others follow in order of size.
+  const PEAK_COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"];
+  const PEAK_NAMES = ["Main peak", "Full-length RNA", "Circular RNA", "Linear precursor", "Nicked RNA", "Fragment", "Shoulder", "Aggregate"];
+  const RESULT_FORMATS = { xlsx: "Excel (.xlsx)", csv: "CSV (.csv)" };
+  const IMAGE_FORMATS = { tiff: "TIFF (.tiff)", png: "PNG (.png)", jpeg: "JPEG (.jpg)" };
 
   const $ = (id) => document.getElementById(id);
   const state = {
     info: null,          // version, defaults and presets from the Python core
     files: [],           // loaded files with their traces and results
     overrides: {},       // fileId -> column -> choices made for one sample
+    labels: {},          // fileId -> column -> names the user gave to peaks: [{ size, label }]
+    tables: [],          // ProSize peak tables that wait for their electropherogram file
+    show: { signal: true, fit: true, prosize: true },     // what the plot shows
+    downloads: { results: "xlsx", image: "tiff" },        // file formats of the downloads
     selected: null,      // { fileId, column }
     settings: {},        // settings sent to the analysis
     view: "window",
@@ -82,6 +92,7 @@
       el("span", { text }),
       el("button", { type: "button", class: "link-button", "aria-label": "Dismiss", text: "Dismiss", onclick: () => box.remove() }));
     $("messages").append(box);
+    return box;
   }
 
   // ----------------------------------------------------------------- engine
@@ -261,7 +272,7 @@
       showMessage(name + ": " + error.message);
       return;
     }
-    const file = { id, name, axis: loaded.axis, axisLabel: loaded.axis_label, x: loaded.x, traces: loaded.traces, results: new Map() };
+    const file = { id, name, axis: loaded.axis, axisLabel: loaded.axis_label, x: loaded.x, traces: loaded.traces, results: new Map(), prosize: null };
     state.files.push(file);
     if (file.axis === "time") {
       showMessage(name + ": this export has time on the x-axis, so the samples cannot be analysed. " +
@@ -270,8 +281,44 @@
       showMessage(name + ": the sizes are in bp (a DNA method). The file is analysed in the same way; read nt as bp.", "warning");
     }
     await analyseFile(file);
+    attachTables();
     if (!state.selected) selectFirst();
     render();
+  }
+
+  /* ProSize peak tables. A table belongs to the electropherogram file of the same run. */
+  const runOf = (name) => name.replace(/\.csv$/i, "").replace(/\s*(electropherogram|peak table)\s*$/i, "").trim().toLowerCase();
+
+  async function addPeakTable(name, text) {
+    let table;
+    try {
+      table = await call("peaktable", { fileName: name, text });
+    } catch (error) {
+      showMessage(name + ": " + error.message);
+      return;
+    }
+    state.tables.push(table);
+    if (!attachTables()) {
+      table.notice = showMessage(name + ": this is a ProSize peak table. It will be shown when you add the electropherogram file of the same run.", "warning");
+    }
+    render();
+  }
+
+  function attachTables() {
+    let attached = 0;
+    state.tables = state.tables.filter((table) => {
+      const wells = Object.keys(table.wells);
+      const fits = (file) => wells.length > 0 && wells.every((w) => file.traces.some((t) => t.well === w &&
+        (t.sample || "").trim().toLowerCase() === (table.wells[w].sample || "").trim().toLowerCase()));
+      const sameRun = state.files.filter((f) => runOf(f.name) === runOf(table.file));
+      const candidates = sameRun.length ? sameRun : state.files.filter(fits);
+      if (candidates.length !== 1) return true;
+      candidates[0].prosize = table;
+      if (table.notice) table.notice.remove();
+      attached++;
+      return false;
+    });
+    return attached;
   }
 
   async function analyseFile(file) {
@@ -309,6 +356,7 @@
   function removeFile(file) {
     state.files = state.files.filter((f) => f !== file);
     delete state.overrides[file.id];
+    delete state.labels[file.id];
     call("forget", { fileId: file.id }).catch(() => {});
     if (state.selected && state.selected.fileId === file.id) { state.selected = null; selectFirst(); }
     render();
@@ -321,7 +369,9 @@
       document.body.classList.add("busy");
       for (const f of files) {
         try {
-          await addFile(f.name, await f.text());
+          const text = await f.text();
+          if (text.slice(0, 5000).includes("Peak ID")) await addPeakTable(f.name, text);
+          else await addFile(f.name, text);
         } catch (error) {
           showMessage(f.name + ": " + error.message);
         }
@@ -374,6 +424,56 @@
     return { file, trace, result: file.results.get(trace.column) };
   }
 
+  // ------------------------------------------------- names and colours of peaks
+
+  /* Name and colour of each fitted peak of a sample, in the order of result.peaks (by size).
+     The same names and colours are used in the plot, the peak table and the downloads. */
+  function describePeaks(file, column, result) {
+    const saved = ((state.labels[file.id] || {})[column] || []).slice();
+    let others = 0;
+    return result.peaks.map((p) => {
+      const standard = p.main ? "Main peak" : (p.shoulder ? "Shoulder " : "Other peak ") + (others + 1);
+      const color = p.main ? PEAK_COLORS[0] : PEAK_COLORS[1 + (others % (PEAK_COLORS.length - 1))];
+      if (!p.main) others++;
+      const k = saved.findIndex((entry) => Math.abs(entry.size - p.size_nt) <= 0.04 * p.size_nt);
+      const label = k >= 0 ? saved.splice(k, 1)[0].label : standard;
+      return { label, standard, named: k >= 0, color };
+    });
+  }
+
+  function setPeakName(file, column, peak, standard, text) {
+    const name = text.trim();
+    if (!state.labels[file.id]) state.labels[file.id] = {};
+    const list = (state.labels[file.id][column] || []).filter((entry) => Math.abs(entry.size - peak.size_nt) > 0.04 * peak.size_nt);
+    if (name && name !== standard) list.push({ size: peak.size_nt, label: name });
+    if (list.length) state.labels[file.id][column] = list; else delete state.labels[file.id][column];
+    render();
+  }
+
+  const hasNames = (file, column) => !!((state.labels[file.id] || {})[column] || []).length;
+
+  /* The peaks that ProSize found in a well (without the markers), if its peak table was added. */
+  function prosizePeaks(file, trace) {
+    const well = file.prosize && file.prosize.wells[trace.well];
+    return well ? well.peaks.filter((p) => !p.marker) : null;
+  }
+
+  /* What the plot shows, as a list for the legend. */
+  function legendItems(file, trace, result, show) {
+    const items = [];
+    const fitted = isFitted(result);
+    if (show.signal) items.push({ kind: "line", color: COLOR.trace, text: "Measured signal" });
+    if (fitted && show.fit) {
+      const names = describePeaks(file, trace.column, result);
+      result.peaks.forEach((p, k) => items.push({ kind: "fill", color: names[k].color, text: names[k].label + " (" + whole.format(p.size_nt) + " nt)" }));
+      items.push({ kind: "thick", color: COLOR.fit, text: "Sum of the fitted peaks" });
+      items.push({ kind: "dash", color: COLOR.base, text: "Baseline" });
+      items.push({ kind: "band", color: COLOR.band, text: "Analysis window" });
+    }
+    if (show.prosize && prosizePeaks(file, trace)) items.push({ kind: "prosize", color: COLOR.prosize, text: "ProSize peaks (from its peak table)" });
+    return items;
+  }
+
   // ------------------------------------------------------------------ table
 
   const STATUS = {
@@ -415,7 +515,7 @@
       body.append(el("tr", { class: "file-row" },
         el("th", { colspan: "6", scope: "colgroup" },
           el("span", { class: "file-name", text: file.name }),
-          el("span", { class: "muted", text: " · " + count + (count === 1 ? " sample" : " samples") }),
+          el("span", { class: "muted", text: " · " + count + (count === 1 ? " sample" : " samples") + (file.prosize ? " · with ProSize peak table" : "") }),
           el("button", { type: "button", class: "link-button file-remove", text: "Remove", onclick: () => removeFile(file) }))));
       for (const trace of file.traces) {
         const result = file.results.get(trace.column);
@@ -543,18 +643,36 @@
     return placed.sort((a, b) => a.px - b.px);
   }
 
-  /* Draws one trace with its fit into an <svg>. Returns the scales, for the interaction layer. */
+  /* Draws one trace with its fit into an <svg>. Returns the scales, for the interaction layer.
+     options: width, height (of the plot without the legend), view, zoom, title, legend (true: drawn into the
+     picture, for downloads), show ({ signal, fit, prosize }). */
   function drawPlot(svg, file, trace, result, options) {
-    const W = options.width, H = options.height;
+    const show = options.show || state.show;
+    const fitted = isFitted(result);
+    const fit = fitted && show.fit;
+    const prosize = show.prosize ? prosizePeaks(file, trace) : null;
+    const names = fitted ? describePeaks(file, trace.column, result) : [];
+    const W = options.width;
+    const margin = { left: 70, right: 16, top: options.title ? 38 : 16, bottom: 44 };
+    const plotW = W - margin.left - margin.right, plotH = options.height - margin.top - margin.bottom;
+
+    // legend inside the picture: laid out in rows under the plot
+    const legend = options.legend ? legendItems(file, trace, result, show) : [];
+    let row = 0, column = 0;
+    for (const item of legend) {
+      const width = 30 + item.text.length * 6.3;
+      if (column > 0 && column + width > plotW) { row++; column = 0; }
+      item.x = margin.left + column; item.row = row;
+      column += width + 14;
+    }
+    const H = options.height + (legend.length ? (row + 1) * 20 + 6 : 0);
+
     svg.textContent = "";
     svg.setAttribute("viewBox", "0 0 " + W + " " + H);
     svg.setAttribute("width", W);
     svg.setAttribute("height", H);
     svg.setAttribute("font-family", FONT);
-    const margin = { left: 70, right: 16, top: options.title ? 38 : 16, bottom: 44 };
-    const plotW = W - margin.left - margin.right, plotH = H - margin.top - margin.bottom;
     const x = file.x, y = trace.y, n = x.length;
-    const fitted = isFitted(result);
 
     let i0 = 0, i1 = n - 1;
     if (fitted && options.view === "window") {
@@ -595,7 +713,7 @@
     svg.append(defs);
 
     // window band
-    if (fitted) {
+    if (fit) {
       const a = clamp(X(result.window_points[0]), margin.left, margin.left + plotW);
       const b = clamp(X(result.window_points[1]), margin.left, margin.left + plotW);
       svg.append(svgEl("rect", { x: a, y: margin.top, width: Math.max(0, b - a), height: plotH, fill: COLOR.band }));
@@ -616,32 +734,64 @@
       svg.append(svgEl("line", { x1: tick.px, x2: tick.px, y1: margin.top + plotH, y2: margin.top + plotH + 5, stroke: COLOR.axis, "stroke-width": 1 }));
       svg.append(svgEl("text", { x: tick.px, y: margin.top + plotH + 18, "text-anchor": "middle", "font-size": 11, fill: COLOR.text }, whole.format(tick.size)));
     }
-    svg.append(svgEl("text", { x: margin.left + plotW / 2, y: H - 6, "text-anchor": "middle", "font-size": 11, fill: COLOR.text },
+    svg.append(svgEl("text", { x: margin.left + plotW / 2, y: options.height - 6, "text-anchor": "middle", "font-size": 11, fill: COLOR.text },
       file.axis === "size_bp" ? "Size (bp)" : file.axis === "time" ? "Time" : "Size (nt)"));
 
     const layer = svgEl("g", { "clip-path": "url(#" + clipId + ")" });
     svg.append(layer);
 
+    // The baseline is one straight line through the two baseline points.
+    // If the user moved a point, it is level outside the two points.
     let baseline = () => 0, model = () => 0;
+    // each fitted peak comes from the analysis as its values at the data points
+    const curveAt = (p, i) => {
+      const k = i - p.curve_start, last = p.curve.length - 1;
+      if (k < 0 || k > last || last < 0) return 0;
+      const j = Math.min(Math.floor(k), last - 1);
+      return j < 0 ? p.curve[0] : p.curve[j] + (p.curve[j + 1] - p.curve[j]) * (k - j);
+    };
     if (fitted) {
-      // The baseline is one straight line through the two baseline points.
-      // If the user moved a point, it is level outside the two points.
       const [pl, pr] = result.baseline_points, [bl, br] = result.baseline_rfu;
       const level = result.baseline_set_by_user;
       baseline = (i) => bl + (br - bl) * ((level ? clamp(i, pl, pr) : i) - pl) / ((pr - pl) || 1);
-      const peaks = result.peaks;
-      // each fitted peak comes from the analysis as its values at the data points
-      const curveAt = (p, i) => {
-        const k = i - p.curve_start, last = p.curve.length - 1;
-        if (k < 0 || k > last || last < 0) return 0;
-        const j = Math.min(Math.floor(k), last - 1);
-        return j < 0 ? p.curve[0] : p.curve[j] + (p.curve[j + 1] - p.curve[j]) * (k - j);
-      };
-      model = (i) => peaks.reduce((sum, p) => sum + curveAt(p, i), 0);
+      model = (i) => result.peaks.reduce((sum, p) => sum + curveAt(p, i), 0);
+    }
 
-      // fitted peaks, as fills on the baseline
-      const ordered = peaks.slice().sort((a, b) => (a.main ? 1 : 0) - (b.main ? 1 : 0));
-      for (const p of ordered) {
+    // ProSize peaks: the area between the limits in its peak table, above a line that joins the trace at the two limits
+    const prosizeShown = [];
+    if (prosize) {
+      for (const p of prosize) {
+        const centre = indexOfSize(x, p.size_nt);
+        if (p.from_nt === null || p.to_nt === null) {
+          // an export without peak limits: a mark at the size of the peak
+          if (centre >= i0 && centre <= i1) {
+            const py = Y(y[Math.round(centre)]);
+            layer.append(svgEl("line", { x1: X(centre), x2: X(centre), y1: py - 4, y2: py - 16, stroke: COLOR.prosize, "stroke-width": 1.5 }));
+            prosizeShown.push({ p, centre });
+          }
+          continue;
+        }
+        const a = Math.max(i0, Math.ceil(indexOfSize(x, p.from_nt))), b = Math.min(i1, Math.floor(indexOfSize(x, p.to_nt)));
+        if (b - a < 1) continue;
+        const ia = Math.round(indexOfSize(x, p.from_nt)), ib = Math.round(indexOfSize(x, p.to_nt));
+        const floor = (i) => y[ia] + (y[ib] - y[ia]) * (i - ia) / ((ib - ia) || 1);
+        let upper = "";
+        for (let i = a; i <= b; i++) upper += (i === a ? "M" : "L") + X(i).toFixed(2) + " " + Y(Math.max(y[i], floor(i))).toFixed(2);
+        layer.append(svgEl("path", { d: upper + "L" + X(b).toFixed(2) + " " + Y(floor(b)).toFixed(2) + "L" + X(a).toFixed(2) + " " + Y(floor(a)).toFixed(2) + "Z",
+          fill: COLOR.prosize, "fill-opacity": 0.13, stroke: "none" }));
+        layer.append(svgEl("line", { x1: X(a), y1: Y(floor(a)), x2: X(b), y2: Y(floor(b)), stroke: COLOR.prosize, "stroke-width": 1.2, "stroke-dasharray": "2 3" }));
+        for (const i of [a, b]) {
+          layer.append(svgEl("line", { x1: X(i), x2: X(i), y1: Y(floor(i)) - 5, y2: Y(floor(i)) + 5, stroke: COLOR.prosize, "stroke-width": 1.2 }));
+        }
+        prosizeShown.push({ p, centre });
+      }
+    }
+
+    if (fit) {
+      // fitted peaks, as fills on the baseline, each in its own colour (the main peak on top)
+      const order = result.peaks.map((p, k) => k).sort((a, b) => (result.peaks[a].main ? 1 : 0) - (result.peaks[b].main ? 1 : 0));
+      for (const k of order) {
+        const p = result.peaks[k];
         const a = Math.max(i0, p.curve_start), b = Math.min(i1, p.curve_start + p.curve.length - 1);
         if (b <= a) continue;
         let upper = "", lower = "";
@@ -649,17 +799,16 @@
           upper += (i === a ? "M" : "L") + X(i).toFixed(2) + " " + Y(baseline(i) + curveAt(p, i)).toFixed(2);
           lower = "L" + X(i).toFixed(2) + " " + Y(baseline(i)).toFixed(2) + lower;
         }
-        const color = p.main ? COLOR.main : COLOR.other;
-        layer.append(svgEl("path", { d: upper + lower + "Z", fill: color, "fill-opacity": 0.28, stroke: "none" }));
+        layer.append(svgEl("path", { d: upper + lower + "Z", fill: names[k].color, "fill-opacity": 0.38, stroke: "none" }));
+        layer.append(svgEl("path", { d: upper, fill: "none", stroke: names[k].color, "stroke-width": 1.2, "stroke-linejoin": "round" }));
       }
 
       // baseline
+      const [pl, pr] = result.baseline_points;
       const corners = [i0, clamp(pl, i0, i1), clamp(pr, i0, i1), i1];
       layer.append(svgEl("polyline", { points: corners.map((i) => X(i).toFixed(2) + "," + Y(baseline(i)).toFixed(2)).join(" "),
-        fill: "none", stroke: COLOR.base, "stroke-width": 1.5 }));
-    }
+        fill: "none", stroke: COLOR.base, "stroke-width": 1.5, "stroke-dasharray": "5 3" }));
 
-    if (fitted) {
       // sum of the fitted peaks
       const a = Math.max(i0, result.window_points[0]), b = Math.min(i1, result.window_points[1]);
       let path = "";
@@ -668,32 +817,65 @@
     }
 
     // measured signal
-    let d = "";
-    for (let i = i0; i <= i1; i++) d += (i === i0 ? "M" : "L") + X(i).toFixed(2) + " " + Y(y[i]).toFixed(2);
-    layer.append(svgEl("path", { d, fill: "none", stroke: COLOR.trace, "stroke-width": 1.4, "stroke-linejoin": "round" }));
+    if (show.signal) {
+      let d = "";
+      for (let i = i0; i <= i1; i++) d += (i === i0 ? "M" : "L") + X(i).toFixed(2) + " " + Y(y[i]).toFixed(2);
+      layer.append(svgEl("path", { d, fill: "none", stroke: COLOR.trace, "stroke-width": 1.4, "stroke-linejoin": "round" }));
+    }
 
-
-    if (fitted) {
-
-      // direct labels: the main peak, and up to three other peaks
-      const others = result.peaks.filter((p) => !p.main).sort((a, b) => b.height_rfu - a.height_rfu).slice(0, 3);
-      const boxes = [];
-      for (const p of result.peaks.filter((q) => q.main).concat(others)) {
-        const px = X(p.centre_point);
-        if (px < margin.left + 4 || px > margin.left + plotW - 4) continue;
-        const py = clamp(Y(baseline(p.centre_point) + p.height_rfu) - 7, margin.top + 12, margin.top + plotH - 4);
-        const label = whole.format(p.size_nt) + " nt";
-        const half = label.length * 3.3 + 4;
-        if (boxes.some((b) => Math.abs(b.px - px) < b.half + half && Math.abs(b.py - py) < 14)) continue;
-        boxes.push({ px, py, half });
-        const anchor = px + half > margin.left + plotW ? "end" : px - half < margin.left ? "start" : "middle";
-        svg.append(svgEl("text", { x: px, y: py, "text-anchor": anchor, "font-size": 11, "font-weight": p.main ? 700 : 500,
-          fill: COLOR.ink, stroke: "#ffffff", "stroke-width": 3, "paint-order": "stroke" }, label));
+    // direct labels: the fitted main peak and up to three other peaks; without the fit, the largest ProSize peaks
+    const wanted = [];
+    if (fit) {
+      const ranked = result.peaks.map((p, k) => ({ p, k })).sort((a, b) => (b.p.main ? 1 : 0) - (a.p.main ? 1 : 0) || b.p.height_rfu - a.p.height_rfu).slice(0, 4);
+      for (const { p, k } of ranked) {
+        wanted.push({ at: p.centre_point, level: baseline(p.centre_point) + p.height_rfu, bold: p.main,
+          text: names[k].named ? names[k].label : whole.format(p.size_nt) + " nt" });
       }
+    } else {
+      const ranked = prosizeShown.filter((q) => q.p.percent !== null).sort((a, b) => b.p.percent - a.p.percent).slice(0, 4);
+      for (const { p, centre } of ranked) {
+        wanted.push({ at: centre, level: y[Math.round(clamp(centre, 0, n - 1))], bold: false, text: whole.format(p.size_nt) + " nt · " + oneDecimal.format(p.percent) + " %" });
+      }
+    }
+    const boxes = [];
+    for (const label of wanted) {
+      const px = X(label.at);
+      if (px < margin.left + 4 || px > margin.left + plotW - 4) continue;
+      const py = clamp(Y(label.level) - 7, margin.top + 12, margin.top + plotH - 4);
+      const half = label.text.length * 3.3 + 4;
+      if (boxes.some((b) => Math.abs(b.px - px) < b.half + half && Math.abs(b.py - py) < 14)) continue;
+      boxes.push({ px, py, half });
+      const anchor = px + half > margin.left + plotW ? "end" : px - half < margin.left ? "start" : "middle";
+      svg.append(svgEl("text", { x: px, y: py, "text-anchor": anchor, "font-size": 11, "font-weight": label.bold ? 700 : 500,
+        fill: COLOR.ink, stroke: "#ffffff", "stroke-width": 3, "paint-order": "stroke" }, label.text));
     }
 
     svg.append(svgEl("rect", { x: margin.left, y: margin.top, width: plotW, height: plotH, fill: "none", stroke: COLOR.axis, "stroke-width": 1 }));
-    return { X, Xinv, Y, i0, i1, margin, plotW, plotH, baseline, model, fitted };
+
+    // legend of a downloaded picture
+    for (const item of legend) {
+      const ly = options.height + 12 + item.row * 20;
+      svg.append(legendKey(item, item.x, ly));
+      svg.append(svgEl("text", { x: item.x + 24, y: ly + 4, "font-size": 11, fill: COLOR.text }, item.text));
+    }
+    return { X, Xinv, Y, i0, i1, margin, plotW, plotH, baseline, model, fitted, fit, prosize: prosizeShown };
+  }
+
+  /* The small sample of a legend item, as SVG. */
+  function legendKey(item, x, y) {
+    const g = svgEl("g");
+    if (item.kind === "fill") {
+      g.append(svgEl("rect", { x, y: y - 6, width: 16, height: 12, rx: 2, fill: item.color, "fill-opacity": 0.38, stroke: item.color, "stroke-width": 1.2 }));
+    } else if (item.kind === "band") {
+      g.append(svgEl("rect", { x, y: y - 6, width: 16, height: 12, rx: 2, fill: item.color, stroke: COLOR.bandEdge, "stroke-width": 1 }));
+    } else if (item.kind === "prosize") {
+      g.append(svgEl("rect", { x, y: y - 6, width: 16, height: 12, fill: item.color, "fill-opacity": 0.13 }));
+      g.append(svgEl("line", { x1: x, x2: x + 16, y1: y + 6, y2: y + 6, stroke: item.color, "stroke-width": 1.2, "stroke-dasharray": "2 3" }));
+    } else {
+      g.append(svgEl("line", { x1: x, x2: x + 16, y1: y, y2: y, stroke: item.color, "stroke-width": item.kind === "thick" ? 3 : 1.5,
+        "stroke-dasharray": item.kind === "dash" ? "5 3" : "none" }));
+    }
+    return g;
   }
 
   /* Handles, crosshair and tooltip of the plot on screen. */
@@ -726,8 +908,14 @@
       tooltip.textContent = "";
       tooltip.append(el("strong", { text: whole.format(sizeAt(file.x, i)) + " nt" }));
       tooltip.append(el("div", {}, el("span", { class: "key key-line key-trace" }), el("b", { text: whole.format(trace.y[i]) + " RFU" }), " signal"));
-      if (scale.fitted && i >= result.window_points[0] && i <= result.window_points[1]) {
+      if (scale.fit && i >= result.window_points[0] && i <= result.window_points[1]) {
         tooltip.append(el("div", {}, el("span", { class: "key key-line key-fit" }), el("b", { text: whole.format(scale.baseline(i) + scale.model(i)) + " RFU" }), " fitted peaks"));
+      }
+      const size = sizeAt(file.x, i);
+      const inside = scale.prosize.find((q) => q.p.from_nt !== null && size >= q.p.from_nt && size <= q.p.to_nt);
+      if (inside) {
+        tooltip.append(el("div", {}, el("span", { class: "key key-prosize" }), "ProSize peak at ", el("b", { text: whole.format(inside.p.size_nt) + " nt" }),
+          inside.p.percent === null ? "" : ": " + oneDecimal.format(inside.p.percent) + " %"));
       }
       tooltip.hidden = false;
       const wrap = $("plot-wrap").getBoundingClientRect();
@@ -737,7 +925,7 @@
       tooltip.style.top = Math.max(4, topPx - 10) + "px";
     });
     surface.addEventListener("pointerleave", hideHover);
-    if (!scale.fitted) return;
+    if (!scale.fit) return;      // the handles belong to the peak fitting
 
     surface.addEventListener("dblclick", (event) => {
       const size = sizeAt(file.x, pointerIndex(event));
@@ -829,7 +1017,7 @@
       $("detail-sub").textContent = "";
       $("detail-flags").textContent = "";
       svg.textContent = "";
-      for (const id of ["detail-figure", "plot-tools", "legend", "plot-hint", "peak-block"]) show(id, false);
+      for (const id of ["detail-figure", "plot-tools", "legend", "plot-hint", "peak-block", "prosize-block"]) show(id, false);
       return;
     }
     const { file, trace, result } = now;
@@ -862,10 +1050,17 @@
     }
     show("detail-figure", fitted);
     show("plot-tools", true);
-    show("legend", fitted);
-    show("plot-hint", fitted);
+    show("plot-hint", fitted && state.show.fit);
     show("peak-block", fitted);
-    $("reset-sample").hidden = !overrideOf(file.id, trace.column);
+    $("reset-sample").hidden = !overrideOf(file.id, trace.column) && !hasNames(file, trace.column);
+    const table = prosizePeaks(file, trace);
+    for (const box of document.querySelectorAll("[data-show]")) {
+      const key = box.dataset.show;
+      box.checked = state.show[key] && (key !== "prosize" || !!table) && (key !== "fit" || fitted);
+      box.disabled = (key === "prosize" && !table) || (key === "fit" && !fitted);
+      box.parentElement.classList.toggle("off", box.disabled);
+      if (key === "prosize") box.parentElement.title = table ? "" : "Add the ProSize peak table of this run (the file that ends in \u201cPeak Table.csv\u201d) to show the peaks that ProSize found.";
+    }
     for (const button of document.querySelectorAll("[data-view]")) {
       button.classList.toggle("on", button.dataset.view === state.view);
       button.disabled = !fitted;
@@ -879,13 +1074,24 @@
     svg.setAttribute("aria-label", "Electropherogram of " + (trace.sample || trace.column) +
       (fitted ? ". Integrity " + fmtPercent(result.integrity_percent) + " %." : "."));
 
+    // legend: the same names and colours as in the plot
+    const legend = $("legend");
+    legend.textContent = "";
+    const items = legendItems(file, trace, result, state.show);
+    for (const item of items) legend.append(el("li", {}, keyIcon(item), item.text));
+    show("legend", items.length > 0);
+
     const rows = $("peak-rows");
     rows.textContent = "";
     if (fitted) {
-      for (const p of result.peaks) {
-        const label = p.main ? "Main peak" : p.shoulder ? "Shoulder" : "Peak";
+      const names = describePeaks(file, trace.column, result);
+      result.peaks.forEach((p, k) => {
+        const name = el("input", { type: "text", class: "peak-name", value: names[k].label, list: "peak-name-options", maxlength: "40",
+          "aria-label": "Name of the peak at " + fmtSize(p.size_nt) + " nt", title: "Type a name for this peak. Empty = the standard name." });
+        name.addEventListener("change", () => setPeakName(file, trace.column, p, names[k].standard, name.value));
+        name.addEventListener("keydown", (event) => { if (event.key === "Enter") name.blur(); });
         rows.append(el("tr", { class: p.main ? "peak-main" : "" },
-          el("td", {}, el("span", { class: "key key-fill " + (p.main ? "key-main" : "key-other") }), label),
+          el("td", { class: "peak-name-cell" }, keyIcon({ kind: "fill", color: names[k].color }), name),
           el("td", { class: "num", text: fmtSize(p.size_nt) }),
           el("td", { class: "num", text: fmtSize(p.height_rfu) }),
           el("td", { class: "num", text: fmtSize(p.fwhm_nt) }),
@@ -894,11 +1100,30 @@
             type: "button", class: "link-button", text: "Make main",
             onclick: () => setOverride(file, trace.column, { main_size_nt: p.size_nt, window_lower_nt: null, window_upper_nt: null, baseline_left_nt: null, baseline_right_nt: null }),
           }))));
-      }
+      });
       rows.append(el("tr", { class: "peak-rest" },
         el("td", { text: "Not fitted (fragments, smear)" }), el("td", {}), el("td", {}), el("td", {}),
         el("td", { class: "num", text: fmtPercent(result.unassigned_percent) }), el("td", {})));
     }
+
+    // the peaks that ProSize found, if its peak table was added
+    show("prosize-block", !!table && state.show.prosize);
+    const prosizeRows = $("prosize-rows");
+    prosizeRows.textContent = "";
+    for (const p of table || []) {
+      prosizeRows.append(el("tr", {},
+        el("td", { class: "num", text: fmtSize(p.size_nt) }),
+        el("td", { class: "num", text: p.from_nt === null ? "–" : fmtSize(p.from_nt) + " to " + fmtSize(p.to_nt) }),
+        el("td", { class: "num", text: fmtSize(p.rfu) }),
+        el("td", { class: "num strong", text: fmtPercent(p.percent) })));
+    }
+  }
+
+  /* The small sample of a legend item, for the page. */
+  function keyIcon(item) {
+    const svg = svgEl("svg", { viewBox: "0 0 18 14", width: 18, height: 14, class: "key-icon", "aria-hidden": "true" });
+    svg.append(legendKey(item, 1, 7));
+    return svg;
   }
 
   function render() {
@@ -928,15 +1153,16 @@
     return /[",\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
   }
 
-  function resultsCsv() {
+  const rounded = (v, digits) => (v === null || v === undefined || !Number.isFinite(Number(v)) ? "" : Number(Number(v).toFixed(digits)));
+
+  /* One row for each sample: the table of the CSV file and the first sheet of the Excel file. */
+  function resultRows() {
     const header = ["file", "well", "sample", "rna_type", "rna_type_from", "main_peak_nt", "integrity_percent", "other_peaks_percent",
-      "not_fitted_percent", "main_peak_height_rfu", "main_peak_fwhm_nt", "number_of_peaks", "peaks_nt_and_percent",
+      "not_fitted_percent", "main_peak_height_rfu", "main_peak_fwhm_nt", "number_of_peaks", "peaks",
       "window_from_nt", "window_to_nt", "baseline_left_nt", "baseline_right_nt", "baseline_left_rfu", "baseline_right_rfu",
       "fit_r2", "baseline_check_percent", "status", "notes", "replicate_wells", "replicate_mean_percent", "replicate_sd_percent",
-      "method", "changed_by_user", "tool_version", "settings"];
-    const lines = [header.join(",")];
-    const round = (v, digits) => (v === null || v === undefined ? "" : Number(v).toFixed(digits));
-    const settings = JSON.stringify(state.settings);
+      "method", "changed_by_user", "tool_version"];
+    const rows = [header];
     const method = changedSettings().length ? "custom settings" : "standard";
     const groups = replicateGroups();
     for (const file of state.files) {
@@ -944,28 +1170,186 @@
         const r = file.results.get(trace.column) || {};
         const o = overrideOf(file.id, trace.column);
         const fitted = isFitted(r);
+        const names = fitted ? describePeaks(file, trace.column, r) : [];
         const group = groups.find((g) => g.file === file && g.members.some((m) => m.trace.column === trace.column));
         const from = !fitted ? "" : (o && o.rna_type) ? "set for this sample" : state.settings.rna_type !== "auto" ? "set for all samples" : "guessed";
-        lines.push([
+        rows.push([
           file.name, trace.well, trace.sample, fitted ? r.rna_type : "", from,
-          fitted ? round(r.main_size_nt, 0) : "", fitted ? round(r.integrity_percent, 2) : "",
-          fitted ? round(r.other_peaks_percent, 2) : "", fitted ? round(r.unassigned_percent, 2) : "",
-          fitted ? round(r.main_height_rfu, 1) : "", fitted ? round(r.main_fwhm_nt, 1) : "",
+          fitted ? rounded(r.main_size_nt, 0) : "", fitted ? rounded(r.integrity_percent, 2) : "",
+          fitted ? rounded(r.other_peaks_percent, 2) : "", fitted ? rounded(r.unassigned_percent, 2) : "",
+          fitted ? rounded(r.main_height_rfu, 1) : "", fitted ? rounded(r.main_fwhm_nt, 1) : "",
           fitted ? r.peaks.length : "",
-          fitted ? r.peaks.map((p) => round(p.size_nt, 0) + " nt: " + round(p.percent_of_total, 1) + " %" + (p.main ? " (main)" : "")).join("; ") : "",
-          fitted ? round(r.window_nt[0], 0) : "", fitted ? round(r.window_nt[1], 0) : "",
-          fitted ? round(r.baseline_nt[0], 0) : "", fitted ? round(r.baseline_nt[1], 0) : "",
-          fitted ? round(r.baseline_rfu[0], 2) : "", fitted ? round(r.baseline_rfu[1], 2) : "",
-          fitted ? round(r.fit_r2, 3) : "", fitted ? round(r.baseline_doubt_percent, 1) : "",
+          fitted ? r.peaks.map((p, k) => names[k].label + " (" + rounded(p.size_nt, 0) + " nt): " + Number(p.percent_of_total).toFixed(1) + " %").join("; ") : "",
+          fitted ? rounded(r.window_nt[0], 0) : "", fitted ? rounded(r.window_nt[1], 0) : "",
+          fitted ? rounded(r.baseline_nt[0], 0) : "", fitted ? rounded(r.baseline_nt[1], 0) : "",
+          fitted ? rounded(r.baseline_rfu[0], 2) : "", fitted ? rounded(r.baseline_rfu[1], 2) : "",
+          fitted ? rounded(r.fit_r2, 3) : "", fitted ? rounded(r.baseline_doubt_percent, 1) : "",
           (STATUS[r.status] || STATUS.skipped).label,
           fitted ? r.flags.join("; ") : (r.message || ""),
-          group ? group.wells : "", group && group.samePeak ? round(group.mean, 2) : "", group && group.samePeak ? round(group.sd, 2) : "",
+          group ? group.wells : "", group && group.samePeak ? rounded(group.mean, 2) : "", group && group.samePeak ? rounded(group.sd, 2) : "",
           fitted ? method : "", o ? Object.keys(o).join("; ") : "",
-          state.info.version, settings,
-        ].map(csvCell).join(","));
+          state.info.version,
+        ]);
       }
     }
-    return "﻿" + lines.join("\r\n") + "\r\n";
+    return rows;
+  }
+
+  function resultsCsv() {
+    const rows = resultRows();
+    rows[0].push("settings");
+    const settings = JSON.stringify(state.settings);
+    return "﻿" + rows.map((row, i) => (i ? row.concat([settings]) : row).map(csvCell).join(",")).join("\r\n") + "\r\n";
+  }
+
+  /* The Excel file: results, peaks (with their names and colours), ProSize peaks, replicates, method. */
+  function resultsWorkbook() {
+    const bold = (row) => row.map((v) => ({ v, s: 1 }));
+    const sheets = [];
+    const results = resultRows();
+    sheets.push({ name: "Results", rows: [bold(results[0])].concat(results.slice(1)), widths: { 0: 38, 2: 26, 4: 16, 12: 60, 22: 50 } });
+
+    const peaks = [bold(["file", "well", "sample", "rna_type", "peak_name", "colour", "kind", "size_nt", "height_rfu", "width_fwhm_nt", "share_of_total_percent"])];
+    const prosize = [bold(["file", "well", "sample", "size_nt", "from_nt", "to_nt", "rfu", "percent_relative_concentration"])];
+    for (const file of state.files) {
+      for (const trace of file.traces) {
+        const r = file.results.get(trace.column);
+        if (isFitted(r)) {
+          const names = describePeaks(file, trace.column, r);
+          r.peaks.forEach((p, k) => peaks.push([file.name, trace.well, trace.sample, r.rna_type, names[k].label,
+            { v: names[k].color, s: 2 + PEAK_COLORS.indexOf(names[k].color) }, p.main ? "main peak" : p.shoulder ? "shoulder" : "other peak",
+            rounded(p.size_nt, 0), rounded(p.height_rfu, 1), rounded(p.fwhm_nt, 1), rounded(p.percent_of_total, 2)]));
+          peaks.push([file.name, trace.well, trace.sample, r.rna_type, "Not fitted (fragments, smear)", "", "not fitted", "", "", "", rounded(r.unassigned_percent, 2)]);
+        }
+        for (const p of prosizePeaks(file, trace) || []) {
+          prosize.push([file.name, trace.well, trace.sample, rounded(p.size_nt, 0), rounded(p.from_nt, 0), rounded(p.to_nt, 0), rounded(p.rfu, 0), rounded(p.percent, 1)]);
+        }
+      }
+    }
+    sheets.push({ name: "Peaks", rows: peaks, widths: { 0: 38, 2: 26, 4: 28, 6: 12 } });
+    if (prosize.length > 1) sheets.push({ name: "ProSize peaks", rows: prosize, widths: { 0: 38, 2: 26 } });
+
+    const groups = replicateGroups();
+    if (groups.length) {
+      sheets.push({ name: "Same sample name", widths: { 0: 38, 1: 26, 8: 28 },
+        rows: [bold(["file", "sample", "rna_type", "wells", "n", "mean_percent", "sd_percent", "range_percent", "note"])].concat(groups.map((g) =>
+          [g.file.name, g.name, g.type, g.wells, g.n, g.samePeak ? rounded(g.mean, 2) : "", g.samePeak ? rounded(g.sd, 2) : "", g.samePeak ? rounded(g.range, 2) : "", g.note])) });
+    }
+    sheets.push({ name: "Method", widths: { 0: 22, 1: 110 }, rows: [
+      [{ v: "Tool", s: 1 }, "CGE integrity, rnamint.com/cge"],
+      [{ v: "Version", s: 1 }, state.info.version],
+      [{ v: "Date", s: 1 }, stamp().replace("h", ":")],
+      [{ v: "Method", s: 1 }, changedSettings().length ? "Custom settings (not the standard method)" : "Standard method"],
+      [{ v: "Settings", s: 1 }, settingsSummary()],
+      [{ v: "Settings (exact)", s: 1 }, JSON.stringify(state.settings)],
+    ] });
+    return makeXlsx(sheets);
+  }
+
+  // A small writer for Excel files (.xlsx): a zip archive of XML parts, stored without compression.
+
+  const CRC_TABLE = (() => {
+    const table = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      table[n] = c >>> 0;
+    }
+    return table;
+  })();
+
+  function crc32(bytes) {
+    let c = 0xffffffff;
+    for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  }
+
+  function zipStore(files) {
+    const encoder = new TextEncoder();
+    const parts = [], central = [];
+    let offset = 0;
+    const now = new Date();
+    const time = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
+    const date = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+    for (const file of files) {
+      const name = encoder.encode(file.name), data = encoder.encode(file.text), crc = crc32(data);
+      const local = new DataView(new ArrayBuffer(30));
+      local.setUint32(0, 0x04034b50, true); local.setUint16(4, 20, true); local.setUint16(6, 0x0800, true); local.setUint16(8, 0, true);
+      local.setUint16(10, time, true); local.setUint16(12, date, true); local.setUint32(14, crc, true);
+      local.setUint32(18, data.length, true); local.setUint32(22, data.length, true); local.setUint16(26, name.length, true); local.setUint16(28, 0, true);
+      parts.push(new Uint8Array(local.buffer), name, data);
+      const entry = new DataView(new ArrayBuffer(46));
+      entry.setUint32(0, 0x02014b50, true); entry.setUint16(4, 20, true); entry.setUint16(6, 20, true); entry.setUint16(8, 0x0800, true); entry.setUint16(10, 0, true);
+      entry.setUint16(12, time, true); entry.setUint16(14, date, true); entry.setUint32(16, crc, true);
+      entry.setUint32(20, data.length, true); entry.setUint32(24, data.length, true); entry.setUint16(28, name.length, true);
+      entry.setUint32(42, offset, true);
+      central.push(new Uint8Array(entry.buffer), name);
+      offset += 30 + name.length + data.length;
+    }
+    const centralSize = central.reduce((sum, part) => sum + part.length, 0);
+    const end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
+    end.setUint32(12, centralSize, true); end.setUint32(16, offset, true);
+    return new Blob(parts.concat(central, [new Uint8Array(end.buffer)]), { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+  }
+
+  function makeXlsx(sheets) {
+    const xml = (text) => String(text).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    const letters = (index) => { let name = ""; for (let n = index + 1; n > 0; n = Math.floor((n - 1) / 26)) name = String.fromCharCode(65 + (n - 1) % 26) + name; return name; };
+    const head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
+    const main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    const rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    const files = [];
+    sheets.forEach((sheet, index) => {
+      let body = "";
+      sheet.rows.forEach((row, r) => {
+        body += '<row r="' + (r + 1) + '">';
+        row.forEach((cell, c) => {
+          const value = cell !== null && typeof cell === "object" ? cell.v : cell;
+          const style = cell !== null && typeof cell === "object" && cell.s ? ' s="' + cell.s + '"' : "";
+          if (value === "" || value === null || value === undefined) return;
+          const at = letters(c) + (r + 1);
+          if (typeof value === "number" && Number.isFinite(value)) body += '<c r="' + at + '"' + style + "><v>" + value + "</v></c>";
+          else body += '<c r="' + at + '"' + style + ' t="inlineStr"><is><t xml:space="preserve">' + xml(value) + "</t></is></c>";
+        });
+        body += "</row>";
+      });
+      const count = Math.max(...sheet.rows.map((row) => row.length));
+      let cols = "";
+      for (let c = 0; c < count; c++) cols += '<col min="' + (c + 1) + '" max="' + (c + 1) + '" width="' + ((sheet.widths || {})[c] || 14) + '" customWidth="1"/>';
+      files.push({ name: "xl/worksheets/sheet" + (index + 1) + ".xml", text: head + '<worksheet xmlns="' + main + '"><sheetViews><sheetView workbookViewId="0"' +
+        (index === 0 ? ' tabSelected="1"' : "") + ">" + (sheet.name === "Method" ? "" : '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>') +
+        "</sheetView></sheetViews><cols>" + cols + "</cols><sheetData>" + body + "</sheetData></worksheet>" });
+    });
+    const fills = PEAK_COLORS.map((c) => '<fill><patternFill patternType="solid"><fgColor rgb="FF' + c.slice(1).toUpperCase() + '"/><bgColor indexed="64"/></patternFill></fill>').join("");
+    const fillStyles = PEAK_COLORS.map((c, k) => '<xf numFmtId="0" fontId="0" fillId="' + (k + 2) + '" borderId="0" xfId="0" applyFill="1"/>').join("");
+    files.push({ name: "xl/styles.xml", text: head + '<styleSheet xmlns="' + main + '">' +
+      '<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>' +
+      '<fills count="' + (PEAK_COLORS.length + 2) + '"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>' + fills + "</fills>" +
+      '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>' +
+      '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+      '<cellXfs count="' + (PEAK_COLORS.length + 2) + '"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
+      '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>' + fillStyles + "</cellXfs>" +
+      '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>' });
+    files.push({ name: "xl/workbook.xml", text: head + '<workbook xmlns="' + main + '" xmlns:r="' + rel + '"><bookViews><workbookView/></bookViews><sheets>' +
+      sheets.map((sheet, i) => '<sheet name="' + xml(sheet.name.replace(/[\[\]:*?\/\\]/g, " ").slice(0, 31)) + '" sheetId="' + (i + 1) + '" r:id="rId' + (i + 1) + '"/>').join("") + "</sheets></workbook>" });
+    files.push({ name: "xl/_rels/workbook.xml.rels", text: head + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      sheets.map((sheet, i) => '<Relationship Id="rId' + (i + 1) + '" Type="' + rel + '/worksheet" Target="worksheets/sheet' + (i + 1) + '.xml"/>').join("") +
+      '<Relationship Id="rId' + (sheets.length + 1) + '" Type="' + rel + '/styles" Target="styles.xml"/></Relationships>' });
+    files.push({ name: "_rels/.rels", text: head + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="' + rel + '/officeDocument" Target="xl/workbook.xml"/></Relationships>' });
+    files.unshift({ name: "[Content_Types].xml", text: head + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' +
+      '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+      sheets.map((sheet, i) => '<Override PartName="/xl/worksheets/sheet' + (i + 1) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>').join("") +
+      '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>' });
+    return zipStore(files);
+  }
+
+  function downloadResults() {
+    const name = "CGE integrity results " + stamp();
+    if (state.downloads.results === "csv") download(name + ".csv", new Blob([resultsCsv()], { type: "text/csv" }));
+    else download(name + ".xlsx", resultsWorkbook());
   }
 
   function settingsSummary() {
@@ -995,29 +1379,84 @@
     return isFitted(result) ? name + " — " + result.rna_type + ", " + fmtPercent(result.integrity_percent) + " %" : name;
   }
 
-  function downloadPng() {
+  /* A TIFF picture (RGB, not compressed) from the pixels of a canvas. */
+  function makeTiff(image, dpi) {
+    const { width, height, data } = image;
+    const entries = [
+      [256, 4, 1, width], [257, 4, 1, height], [258, 3, 3, 0], [259, 3, 1, 1], [262, 3, 1, 2], [273, 4, 1, 0],
+      [277, 3, 1, 3], [278, 4, 1, height], [279, 4, 1, width * height * 3], [282, 5, 1, 0], [283, 5, 1, 0], [296, 3, 1, 2],
+    ];
+    const bitsAt = 8 + 2 + entries.length * 12 + 4, resolutionAt = bitsAt + 8, pixelsAt = resolutionAt + 16;
+    const buffer = new ArrayBuffer(pixelsAt + width * height * 3);
+    const view = new DataView(buffer);
+    view.setUint16(0, 0x4949, true); view.setUint16(2, 42, true); view.setUint32(4, 8, true);
+    view.setUint16(8, entries.length, true);
+    entries.forEach(([tag, type, count, value], k) => {
+      const at = 10 + k * 12;
+      view.setUint16(at, tag, true); view.setUint16(at + 2, type, true); view.setUint32(at + 4, count, true);
+      if (tag === 258) view.setUint32(at + 8, bitsAt, true);
+      else if (tag === 273) view.setUint32(at + 8, pixelsAt, true);
+      else if (tag === 282) view.setUint32(at + 8, resolutionAt, true);
+      else if (tag === 283) view.setUint32(at + 8, resolutionAt + 8, true);
+      else if (type === 3) view.setUint16(at + 8, value, true);
+      else view.setUint32(at + 8, value, true);
+    });
+    for (let k = 0; k < 3; k++) view.setUint16(bitsAt + 2 * k, 8, true);
+    for (const at of [resolutionAt, resolutionAt + 8]) { view.setUint32(at, dpi, true); view.setUint32(at + 4, 1, true); }
+    const pixels = new Uint8Array(buffer, pixelsAt);
+    for (let i = 0, j = 0; i < data.length; i += 4) { pixels[j++] = data[i]; pixels[j++] = data[i + 1]; pixels[j++] = data[i + 2]; }
+    return new Blob([buffer], { type: "image/tiff" });
+  }
+
+  /* The plot as it is shown, with its title and legend, as a TIFF, PNG or JPEG picture (2000 pixels wide; TIFF at 300 dpi). */
+  function downloadPlot() {
     const now = current();
     if (!now) return;
+    const format = state.downloads.image;
     const svg = document.createElementNS(SVG_NS, "svg");
     svg.setAttribute("xmlns", SVG_NS);
-    drawPlot(svg, now.file, now.trace, now.result, { width: 1000, height: 480, view: state.view, zoom: state.zoom, title: plotTitle(now.trace, now.result) });
+    drawPlot(svg, now.file, now.trace, now.result, { width: 1000, height: 480, view: state.view, zoom: state.zoom, title: plotTitle(now.trace, now.result), legend: true });
+    const height = svg.viewBox.baseVal.height;
     const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(svg)], { type: "image/svg+xml" }));
     const image = new Image();
     image.onload = () => {
       const canvas = document.createElement("canvas");
-      canvas.width = 2000; canvas.height = 960;
+      canvas.width = 2000; canvas.height = Math.round(2 * height);
       const context = canvas.getContext("2d");
       context.fillStyle = "#ffffff";
       context.fillRect(0, 0, canvas.width, canvas.height);
       context.drawImage(image, 0, 0, canvas.width, canvas.height);
       URL.revokeObjectURL(url);
-      canvas.toBlob((blob) => {
-        const name = ((now.trace.well ? now.trace.well + " " : "") + (now.trace.sample || now.trace.column)).replace(/[^\w .()+-]+/g, "_");
-        download(name + ".png", blob);
-      }, "image/png");
+      const name = ((now.trace.well ? now.trace.well + " " : "") + (now.trace.sample || now.trace.column)).replace(/[^\w .()+-]+/g, "_");
+      if (format === "tiff") download(name + ".tiff", makeTiff(context.getImageData(0, 0, canvas.width, canvas.height), 300));
+      else if (format === "jpeg") canvas.toBlob((blob) => download(name + ".jpg", blob), "image/jpeg", 0.95);
+      else canvas.toBlob((blob) => download(name + ".png", blob), "image/png");
     };
-    image.onerror = () => { URL.revokeObjectURL(url); showMessage("The plot could not be turned into an image in this browser."); };
+    image.onerror = () => { URL.revokeObjectURL(url); showMessage("The plot could not be turned into a picture in this browser."); };
     image.src = url;
+  }
+
+  /* File formats of the downloads: remembered on this computer, and not part of the analysis settings. */
+  function loadDownloads() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(DOWNLOADS_KEY) || "null") || {};
+      if (saved.results in RESULT_FORMATS) state.downloads.results = saved.results;
+      if (saved.image in IMAGE_FORMATS) state.downloads.image = saved.image;
+    } catch (error) { /* no saved choice */ }
+    showDownloads();
+  }
+
+  function showDownloads() {
+    $("set-results-format").value = state.downloads.results;
+    $("set-image-format").value = state.downloads.image;
+    $("csv-button").textContent = "Download results (." + state.downloads.results + ")";
+    $("png-button").textContent = "Download plot (." + (state.downloads.image === "jpeg" ? "jpg" : state.downloads.image) + ")";
+  }
+
+  function downloadsChanged() {
+    state.downloads = { results: $("set-results-format").value, image: $("set-image-format").value };
+    try { localStorage.setItem(DOWNLOADS_KEY, JSON.stringify(state.downloads)); } catch (error) { /* private mode */ }
+    showDownloads();
   }
 
   function printReport() {
@@ -1044,7 +1483,8 @@
           el("td", { text: fitted ? r.flags.join("; ") + (overrideOf(file.id, trace.column) ? (r.flags.length ? "; " : "") + "changed by the user" : "") : (r.message || "") })));
         if (!fitted) continue;
         const svg = document.createElementNS(SVG_NS, "svg");
-        drawPlot(svg, file, trace, r, { width: 720, height: 300, view: "window", zoom: 1, title: plotTitle(trace, r) });
+        drawPlot(svg, file, trace, r, { width: 720, height: 300, view: "window", zoom: 1, title: plotTitle(trace, r), legend: true,
+          show: { signal: true, fit: true, prosize: state.show.prosize } });
         svg.removeAttribute("width");
         svg.removeAttribute("height");
         plots.append(el("figure", {}, svg));
@@ -1097,15 +1537,22 @@
     for (const button of document.querySelectorAll("[data-zoom]")) {
       button.addEventListener("click", () => { state.zoom = Number(button.dataset.zoom); renderDetail(); });
     }
+    for (const box of document.querySelectorAll("[data-show]")) {
+      box.addEventListener("change", () => { state.show[box.dataset.show] = box.checked; renderDetail(); });
+    }
+    $("set-results-format").addEventListener("change", downloadsChanged);
+    $("set-image-format").addEventListener("change", downloadsChanged);
+    loadDownloads();
     $("reset-sample").addEventListener("click", async () => {
       const now = current();
       if (!now) return;
-      delete state.overrides[now.file.id][now.trace.column];
+      if (state.overrides[now.file.id]) delete state.overrides[now.file.id][now.trace.column];
+      if (state.labels[now.file.id]) delete state.labels[now.file.id][now.trace.column];
       await analyseOne(now.file, now.trace.column);
       render();
     });
-    $("csv-button").addEventListener("click", () => download("CGE integrity results " + stamp() + ".csv", new Blob([resultsCsv()], { type: "text/csv" })));
-    $("png-button").addEventListener("click", downloadPng);
+    $("csv-button").addEventListener("click", downloadResults);
+    $("png-button").addEventListener("click", downloadPlot);
     $("report-button").addEventListener("click", printReport);
 
     let resizeTimer = null;
@@ -1117,7 +1564,8 @@
   }
 
   // for automated checks of the page
-  window.cgeTest = { state, addFile: (name, text) => whenReady(() => addFile(name, text)), loadDemo };
+  window.cgeTest = { state, loadDemo, resultsWorkbook, resultsCsv, makeTiff,
+    addFile: (name, text) => whenReady(() => (text.slice(0, 5000).includes("Peak ID") ? addPeakTable(name, text) : addFile(name, text))) };
 
   setup();
 })();

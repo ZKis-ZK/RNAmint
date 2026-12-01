@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/styles.css">
-  <link rel="stylesheet" href="cge.css?v=0.2.0">
+  <link rel="stylesheet" href="cge.css?v=0.2.1">
   <link rel="canonical" href="https://rnamint.com/cge/">
 </head>
 <body class="cge-page">
@@ -52,7 +52,8 @@
       <p class="cge-drop-title">Drop ProSize electropherogram files here</p>
       <p class="cge-drop-sub">or <button type="button" class="link-button" id="choose-button">choose files</button>
         · <button type="button" class="link-button" id="demo-button">try with example data</button></p>
-      <p class="cge-drop-hint">In ProSize: export the electropherogram as CSV with the size (nt) on the x-axis.</p>
+      <p class="cge-drop-hint">In ProSize: export the electropherogram as CSV with the size (nt) on the x-axis.
+        To compare with the peaks that ProSize found, add the "Peak Table" CSV of the same run as well.</p>
     </section>
 
     <p class="cge-status" id="engine-status" role="status" aria-live="polite">Loading the analysis engine…</p>
@@ -72,7 +73,7 @@
         <div class="cge-toolbar-right">
           <button type="button" class="cge-button quiet" id="settings-button" aria-expanded="false" aria-controls="settings-panel">Settings</button>
           <button type="button" class="cge-button quiet" id="report-button">Print report</button>
-          <button type="button" class="cge-button" id="csv-button">Download results (CSV)</button>
+          <button type="button" class="cge-button" id="csv-button">Download results (.xlsx)</button>
         </div>
       </div>
 
@@ -112,9 +113,24 @@
           <label class="field"><span>No peak if lower than (RFU)</span>
             <input type="number" id="set-min-peak" min="0" max="100000" step="5"></label>
         </fieldset>
+        <fieldset>
+          <legend>Downloads</legend>
+          <label class="field"><span>Results file</span>
+            <select id="set-results-format">
+              <option value="xlsx">Excel (.xlsx)</option>
+              <option value="csv">CSV (.csv)</option>
+            </select></label>
+          <label class="field"><span>Plot picture</span>
+            <select id="set-image-format">
+              <option value="tiff">TIFF (.tiff), 300 dpi</option>
+              <option value="png">PNG (.png)</option>
+              <option value="jpeg">JPEG (.jpg)</option>
+            </select></label>
+          <p class="hint">These two choices do not change the analysis.</p>
+        </fieldset>
         <div class="cge-settings-foot">
           <button type="button" class="cge-button quiet" id="settings-reset">Back to the standard method</button>
-          <span class="hint">Settings apply to all samples and are remembered on this computer. Results with changed settings are marked as custom on this page, in the CSV file and in the report.</span>
+          <span class="hint">Settings apply to all samples and are remembered on this computer. Results with changed settings are marked as custom on this page, in the downloaded results and in the report.</span>
         </div>
       </form>
 
@@ -158,32 +174,45 @@
               <button type="button" data-zoom="5">5×</button>
               <button type="button" data-zoom="25">25×</button>
             </div>
+            <div class="show-group" role="group" aria-label="What the plot shows">
+              <span>Show</span>
+              <label class="check"><input type="checkbox" data-show="signal" checked> <span>Measured signal</span></label>
+              <label class="check"><input type="checkbox" data-show="fit" checked> <span>Peak fitting</span></label>
+              <label class="check"><input type="checkbox" data-show="prosize"> <span>ProSize peaks</span></label>
+            </div>
             <span class="spacer"></span>
             <button type="button" class="cge-button quiet" id="reset-sample" hidden>Undo my changes</button>
-            <button type="button" class="cge-button quiet" id="png-button">Download plot (PNG)</button>
+            <button type="button" class="cge-button quiet" id="png-button">Download plot (.tiff)</button>
           </div>
 
           <div class="cge-plot-wrap" id="plot-wrap">
             <svg id="plot" class="cge-plot" role="img" aria-label="Electropherogram with fitted peaks"></svg>
             <div class="cge-tooltip" id="tooltip" hidden></div>
           </div>
-          <ul class="cge-legend" id="legend" hidden>
-            <li><span class="key key-line key-trace"></span>Measured signal</li>
-            <li><span class="key key-fill key-main"></span>Main peak (fitted)</li>
-            <li><span class="key key-fill key-other"></span>Other peaks (fitted)</li>
-            <li><span class="key key-line key-fit"></span>Sum of the fitted peaks</li>
-            <li><span class="key key-line key-base"></span>Baseline</li>
-            <li><span class="key key-band"></span>Analysis window</li>
-          </ul>
+          <ul class="cge-legend" id="legend" hidden></ul>
           <p class="hint" id="plot-hint" hidden>Drag the edges of the window or the two baseline points to change them. Double-click a peak to make it the main peak.
             The x-axis is linear in migration time and labelled in nt.</p>
 
           <div id="peak-block" hidden>
             <h3>Peaks in the window</h3>
             <table class="cge-table cge-peaks">
-              <thead><tr><th scope="col">Peak</th><th scope="col" class="num">Size (nt)</th><th scope="col" class="num">Height (RFU)</th><th scope="col" class="num">Width, FWHM (nt)</th><th scope="col" class="num">Share of total (%)</th><th scope="col"></th></tr></thead>
+              <thead><tr><th scope="col">Peak <span class="th-note">(type in a box to rename)</span></th><th scope="col" class="num">Size (nt)</th><th scope="col" class="num">Height (RFU)</th><th scope="col" class="num">Width, FWHM (nt)</th><th scope="col" class="num">Share of total (%)</th><th scope="col"></th></tr></thead>
               <tbody id="peak-rows"></tbody>
             </table>
+            <datalist id="peak-name-options">
+              <option value="Main peak"></option><option value="Full-length RNA"></option><option value="Circular RNA"></option>
+              <option value="Linear precursor"></option><option value="Nicked RNA"></option><option value="Fragment"></option>
+              <option value="Shoulder"></option><option value="Aggregate"></option>
+            </datalist>
+          </div>
+
+          <div id="prosize-block" hidden>
+            <h3>Peaks found by ProSize</h3>
+            <table class="cge-table cge-peaks">
+              <thead><tr><th scope="col" class="num">Size (nt)</th><th scope="col" class="num">Limits (nt)</th><th scope="col" class="num">Height (RFU)</th><th scope="col" class="num">Share of its peaks (%)</th></tr></thead>
+              <tbody id="prosize-rows"></tbody>
+            </table>
+            <p class="hint">From the ProSize peak table. The share is the relative concentration among the peaks that ProSize marked, so signal between the peaks is not counted.</p>
           </div>
         </div>
       </div>
@@ -208,6 +237,11 @@
             Broad humps of fragments are not fitted. They stay in the total area.</li>
           <li><strong>Integrity.</strong> Area of the main peak ÷ total area of the baseline-corrected signal in the window × 100.</li>
         </ol>
+        <p><strong>Names and colours of peaks.</strong> Each fitted peak has its own colour. You can type a name for a peak in the table under the plot.
+          The name and the colour are the same in the plot, the table and the downloaded files. A name does not change the analysis; use "Make main" to choose another main peak.</p>
+        <p><strong>ProSize peaks.</strong> If you add the ProSize "Peak Table" file of a run, the peaks that ProSize found can be shown on the plot.
+          The peak table gives the limits of each peak. The shaded area is the signal between the two limits, above a line that joins the trace at the limits.
+          ProSize's own baseline is not in its export, so its area can differ a little from this picture.</p>
         <p>A sample with one clean peak and no fragments reads close to 100 %. On the RNA ladder, the fitted peak holds 98 % of the measured area of a peak (typical range 90 to 101 %).</p>
         <p>The RNA type is guessed from the sample name first ("circ", "sa", "mRNA"), then from the size of the main peak (7,000 nt or more: saRNA).
           A second peak next to the main peak is marked "check", as possible circRNA. Check the guess and correct it in the table.</p>
@@ -233,6 +267,7 @@
         <p>The analysis runs in your browser with <a href="https://pyodide.org/" rel="noopener">Pyodide</a>. The page downloads the analysis software and nothing else. It sends no data.</p>
         <p>This is a beta version. Check the fits in the plots before you use the numbers.</p>
         <p id="about-version"></p>
+        <p><strong>Version 0.2.1</strong> added the choice of what the plot shows, the ProSize peaks, names and colours for peaks, and downloads as Excel, TIFF and JPEG files. The method and the results are those of 0.2.0.</p>
         <p><strong>Version 0.2.0</strong> changed the method, so its results differ from version 0.1.0: the baseline is now a line touching the trace from below, each side of a peak has its own width, and peaks have the tail measured on the RNA ladder. Integrity values are a few points higher than with 0.1.0. Analyse samples that are to be compared with the same version.</p>
       </details>
     </section>
@@ -253,6 +288,6 @@
     </div>
   </footer>
 
-  <script src="app.js?v=0.2.0"></script>
+  <script src="app.js?v=0.2.1"></script>
 </body>
 </html>
