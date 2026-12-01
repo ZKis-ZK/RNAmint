@@ -42,7 +42,7 @@ import re
 
 import numpy as np
 
-VERSION = "0.2.1"      # third number: page features only; the method and the results are those of 0.2.0
+VERSION = "0.2.2"      # third number: page features only; the method and the results are those of 0.2.0
 
 RNA_TYPES = ("mRNA", "saRNA", "circRNA")
 

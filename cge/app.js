@@ -6,9 +6,9 @@
 
 (() => {
   const PYODIDE_URL = "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/";
-  const ASSETS = "0.2.1";      // added to the addresses of worker.js and cge_core.py, so that a browser never mixes versions
+  const ASSETS = "0.2.2";      // added to the addresses of worker.js and cge_core.py, so that a browser never mixes versions
   const SETTINGS_KEY = "cge-settings-v2";   // a new key with each new standard method: saved settings start from the standard again
-  const DOWNLOADS_KEY = "cge-downloads-v1";   // file formats of the downloads
+  const DOWNLOADS_KEY = "cge-downloads-v2";   // file formats and picture resolution of the downloads
   const REPLICATE_LIMIT = 5;                  // wells with the same name that differ by more than this many points are marked
   const SVG_NS = "http://www.w3.org/2000/svg";
   const FONT = "'Plus Jakarta Sans', Arial, Helvetica, sans-serif";
@@ -20,7 +20,9 @@
   const PEAK_COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"];
   const PEAK_NAMES = ["Main peak", "Full-length RNA", "Circular RNA", "Linear precursor", "Nicked RNA", "Fragment", "Shoulder", "Aggregate"];
   const RESULT_FORMATS = { xlsx: "Excel (.xlsx)", csv: "CSV (.csv)" };
-  const IMAGE_FORMATS = { tiff: "TIFF (.tiff)", png: "PNG (.png)", jpeg: "JPEG (.jpg)" };
+  const IMAGE_FORMATS = { jpeg: "JPEG (.jpg)", png: "PNG (.png)", tiff: "TIFF (.tiff)" };
+  const IMAGE_DPI = [100, 200, 300, 400, 500, 600, 800, 1000, 1200];
+  const PLOT_UNITS_PER_INCH = 150;            // the plot is drawn 1000 units wide: the picture is 169 mm wide at every resolution
 
   const $ = (id) => document.getElementById(id);
   const state = {
@@ -30,7 +32,7 @@
     labels: {},          // fileId -> column -> names the user gave to peaks: [{ size, label }]
     tables: [],          // ProSize peak tables that wait for their electropherogram file
     show: { signal: true, fit: true, prosize: true },     // what the plot shows
-    downloads: { results: "xlsx", image: "tiff" },        // file formats of the downloads
+    downloads: { results: "xlsx", image: "jpeg", dpi: 200 },  // file formats and picture resolution of the downloads
     selected: null,      // { fileId, column }
     settings: {},        // settings sent to the analysis
     view: "window",
@@ -847,7 +849,7 @@
       boxes.push({ px, py, half });
       const anchor = px + half > margin.left + plotW ? "end" : px - half < margin.left ? "start" : "middle";
       svg.append(svgEl("text", { x: px, y: py, "text-anchor": anchor, "font-size": 11, "font-weight": label.bold ? 700 : 500,
-        fill: COLOR.ink, stroke: "#ffffff", "stroke-width": 3, "paint-order": "stroke" }, label.text));
+        fill: COLOR.ink, stroke: "#ffffff", "stroke-width": 3, "stroke-linejoin": "round", "paint-order": "stroke" }, label.text));
     }
 
     svg.append(svgEl("rect", { x: margin.left, y: margin.top, width: plotW, height: plotH, fill: "none", stroke: COLOR.axis, "stroke-width": 1 }));
@@ -1379,23 +1381,66 @@
     return isFitted(result) ? name + " — " + result.rna_type + ", " + fmtPercent(result.integrity_percent) + " %" : name;
   }
 
-  /* A TIFF picture (RGB, not compressed) from the pixels of a canvas. */
+  /* LZW compression as TIFF files use it: codes of 9 to 12 bits, written from the highest bit, the width growing
+     one code early. `table` (4096 × 256 entries) must be all zero and is left all zero. Returns the bytes written. */
+  function lzwEncode(source, length, out, table, used) {
+    let bits = 0, count = 0, at = 0, width = 9, next = 258, usedCount = 0;
+    const put = (code) => {
+      bits = ((bits & ((1 << count) - 1)) << width) | code;
+      count += width;
+      while (count >= 8) { count -= 8; out[at++] = (bits >>> count) & 255; }
+    };
+    const clear = () => { for (let k = 0; k < usedCount; k++) table[used[k]] = 0; usedCount = 0; next = 258; width = 9; };
+    put(256);
+    let prefix = source[0];
+    for (let i = 1; i <= length; i++) {          // the pass with i === length writes the last code
+      let key = 0;
+      if (i < length) {
+        key = (prefix << 8) | source[i];
+        const found = table[key];
+        if (found) { prefix = found; continue; }
+      }
+      put(prefix);
+      if (i < length) { table[key] = next; used[usedCount++] = key; prefix = source[i]; }
+      next++;
+      if (next === 4094) { put(256); clear(); }
+      else if (next >= (1 << width)) width++;
+    }
+    put(257);
+    if (count > 0) out[at++] = (bits << (8 - count)) & 255;
+    clear();
+    return at;
+  }
+
+  /* A TIFF picture (RGB, LZW-compressed in strips) from the pixels of a canvas, with its resolution. */
   function makeTiff(image, dpi) {
     const { width, height, data } = image;
+    const rowsPerStrip = Math.max(1, Math.min(height, Math.floor(262144 / (width * 3))));
+    const stripCount = Math.ceil(height / rowsPerStrip);
+    const table = new Uint16Array(4096 * 256), used = new Int32Array(4096);
+    const rgb = new Uint8Array(rowsPerStrip * width * 3), packed = new Uint8Array(Math.ceil(rgb.length * 1.51) + 16);
+    const strips = [];
+    for (let s = 0; s < stripCount; s++) {
+      const to = Math.min(height, (s + 1) * rowsPerStrip) * width * 4;
+      let n = 0;
+      for (let i = s * rowsPerStrip * width * 4; i < to; i += 4) { rgb[n++] = data[i]; rgb[n++] = data[i + 1]; rgb[n++] = data[i + 2]; }
+      strips.push(packed.slice(0, lzwEncode(rgb, n, packed, table, used)));
+    }
     const entries = [
-      [256, 4, 1, width], [257, 4, 1, height], [258, 3, 3, 0], [259, 3, 1, 1], [262, 3, 1, 2], [273, 4, 1, 0],
-      [277, 3, 1, 3], [278, 4, 1, height], [279, 4, 1, width * height * 3], [282, 5, 1, 0], [283, 5, 1, 0], [296, 3, 1, 2],
+      [256, 4, 1, width], [257, 4, 1, height], [258, 3, 3, 0], [259, 3, 1, 5], [262, 3, 1, 2], [273, 4, stripCount, 0],
+      [277, 3, 1, 3], [278, 4, 1, rowsPerStrip], [279, 4, stripCount, 0], [282, 5, 1, 0], [283, 5, 1, 0], [296, 3, 1, 2],
     ];
-    const bitsAt = 8 + 2 + entries.length * 12 + 4, resolutionAt = bitsAt + 8, pixelsAt = resolutionAt + 16;
-    const buffer = new ArrayBuffer(pixelsAt + width * height * 3);
-    const view = new DataView(buffer);
+    const bitsAt = 8 + 2 + entries.length * 12 + 4, resolutionAt = bitsAt + 8, offsetsAt = resolutionAt + 16;
+    const countsAt = offsetsAt + 4 * stripCount, pixelsAt = countsAt + 4 * stripCount;
+    const view = new DataView(new ArrayBuffer(pixelsAt));
     view.setUint16(0, 0x4949, true); view.setUint16(2, 42, true); view.setUint32(4, 8, true);
     view.setUint16(8, entries.length, true);
     entries.forEach(([tag, type, count, value], k) => {
       const at = 10 + k * 12;
       view.setUint16(at, tag, true); view.setUint16(at + 2, type, true); view.setUint32(at + 4, count, true);
       if (tag === 258) view.setUint32(at + 8, bitsAt, true);
-      else if (tag === 273) view.setUint32(at + 8, pixelsAt, true);
+      else if (tag === 273) view.setUint32(at + 8, stripCount === 1 ? pixelsAt : offsetsAt, true);   // one value is written in place
+      else if (tag === 279) view.setUint32(at + 8, stripCount === 1 ? strips[0].length : countsAt, true);
       else if (tag === 282) view.setUint32(at + 8, resolutionAt, true);
       else if (tag === 283) view.setUint32(at + 8, resolutionAt + 8, true);
       else if (type === 3) view.setUint16(at + 8, value, true);
@@ -1403,45 +1448,104 @@
     });
     for (let k = 0; k < 3; k++) view.setUint16(bitsAt + 2 * k, 8, true);
     for (const at of [resolutionAt, resolutionAt + 8]) { view.setUint32(at, dpi, true); view.setUint32(at + 4, 1, true); }
-    const pixels = new Uint8Array(buffer, pixelsAt);
-    for (let i = 0, j = 0; i < data.length; i += 4) { pixels[j++] = data[i]; pixels[j++] = data[i + 1]; pixels[j++] = data[i + 2]; }
-    return new Blob([buffer], { type: "image/tiff" });
+    const parts = [view.buffer];
+    let offset = pixelsAt;
+    strips.forEach((strip, k) => {
+      view.setUint32(offsetsAt + 4 * k, offset, true); view.setUint32(countsAt + 4 * k, strip.length, true);
+      parts.push(strip);
+      offset += strip.length;
+      if (offset % 2) { parts.push(new Uint8Array(1)); offset++; }     // every strip starts at an even address
+    });
+    return new Blob(parts, { type: "image/tiff" });
   }
 
-  /* The plot as it is shown, with its title and legend, as a TIFF, PNG or JPEG picture (2000 pixels wide; TIFF at 300 dpi). */
+  /* The resolution written into a PNG picture: a pHYs block after the header (browsers leave it out). */
+  function pngWithDpi(bytes, dpi) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    if (bytes.length < 45 || view.getUint32(0) !== 0x89504e47 || view.getUint32(8) !== 13) return new Blob([bytes], { type: "image/png" });
+    let cutFrom = 33, cutTo = 33;
+    for (let at = 33; at + 12 <= bytes.length;) {         // a pHYs block that the browser wrote is replaced
+      const length = view.getUint32(at), type = view.getUint32(at + 4);
+      if (type === 0x70485973) { cutFrom = at; cutTo = at + 12 + length; }
+      if (type === 0x49444154 || type === 0x70485973) break;
+      at += 12 + length;
+    }
+    const block = new Uint8Array(21), blockView = new DataView(block.buffer);
+    const perMetre = Math.round(dpi / 0.0254);
+    blockView.setUint32(0, 9); blockView.setUint32(4, 0x70485973); blockView.setUint32(8, perMetre); blockView.setUint32(12, perMetre); block[16] = 1;
+    blockView.setUint32(17, crc32(block.subarray(4, 17)));
+    return new Blob([bytes.subarray(0, 33), block, bytes.subarray(33, cutFrom), bytes.subarray(cutTo)], { type: "image/png" });
+  }
+
+  /* The resolution written into a JPEG picture: in its JFIF header, which is added if the browser left it out. */
+  function jpegWithDpi(bytes, dpi) {
+    const density = [1, dpi >> 8, dpi & 255, dpi >> 8, dpi & 255];
+    if (bytes[2] === 0xff && bytes[3] === 0xe0 && bytes[6] === 0x4a && bytes[7] === 0x46 && bytes[8] === 0x49 && bytes[9] === 0x46) {
+      bytes.set(density, 13);
+      return new Blob([bytes], { type: "image/jpeg" });
+    }
+    const header = new Uint8Array([0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, ...density, 0, 0]);
+    return new Blob([bytes.subarray(0, 2), header, bytes.subarray(2)], { type: "image/jpeg" });
+  }
+
+  /* The plot as it is shown, with its title and legend, as a JPEG, PNG or TIFF picture. The picture is 169 mm wide at
+     every resolution: the resolution sets the number of pixels (1333 across at 200 dpi, 8000 at 1200 dpi) and is written
+     into the file. */
   function downloadPlot() {
     const now = current();
     if (!now) return;
-    const format = state.downloads.image;
+    const { image: format, dpi } = state.downloads;
+    const button = $("png-button");
+    const finish = (problem) => { button.disabled = false; showDownloads(); if (problem) showMessage(problem); };
+    button.disabled = true;
+    button.textContent = "Making the picture…";
     const svg = document.createElementNS(SVG_NS, "svg");
     svg.setAttribute("xmlns", SVG_NS);
     drawPlot(svg, now.file, now.trace, now.result, { width: 1000, height: 480, view: state.view, zoom: state.zoom, title: plotTitle(now.trace, now.result), legend: true });
-    const height = svg.viewBox.baseVal.height;
+    const scale = dpi / PLOT_UNITS_PER_INCH;
+    const width = Math.round(1000 * scale), height = Math.round(svg.viewBox.baseVal.height * scale);
+    svg.setAttribute("width", width);
+    svg.setAttribute("height", height);
     const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(svg)], { type: "image/svg+xml" }));
     const image = new Image();
-    image.onload = () => {
-      const canvas = document.createElement("canvas");
-      canvas.width = 2000; canvas.height = Math.round(2 * height);
-      const context = canvas.getContext("2d");
-      context.fillStyle = "#ffffff";
-      context.fillRect(0, 0, canvas.width, canvas.height);
-      context.drawImage(image, 0, 0, canvas.width, canvas.height);
-      URL.revokeObjectURL(url);
-      const name = ((now.trace.well ? now.trace.well + " " : "") + (now.trace.sample || now.trace.column)).replace(/[^\w .()+-]+/g, "_");
-      if (format === "tiff") download(name + ".tiff", makeTiff(context.getImageData(0, 0, canvas.width, canvas.height), 300));
-      else if (format === "jpeg") canvas.toBlob((blob) => download(name + ".jpg", blob), "image/jpeg", 0.95);
-      else canvas.toBlob((blob) => download(name + ".png", blob), "image/png");
+    image.onload = async () => {
+      try {
+        const canvas = document.createElement("canvas");
+        canvas.width = width; canvas.height = height;
+        const context = canvas.getContext("2d");
+        context.fillStyle = "#ffffff";
+        context.fillRect(0, 0, width, height);
+        context.drawImage(image, 0, 0, width, height);
+        // the pixels are read once; a canvas that is too large for the browser stays empty (not opaque)
+        const pixels = format === "tiff" ? context.getImageData(0, 0, width, height) : context.getImageData(width - 1, height - 1, 1, 1);
+        if (pixels.data[pixels.data.length - 1] !== 255) throw new Error("the canvas is too large for this browser");
+        const name = ((now.trace.well ? now.trace.well + " " : "") + (now.trace.sample || now.trace.column)).replace(/[^\w .()+-]+/g, "_");
+        if (format === "tiff") download(name + ".tiff", makeTiff(pixels, dpi));
+        else {
+          const made = await new Promise((resolve) => canvas.toBlob(resolve, format === "jpeg" ? "image/jpeg" : "image/png", 0.95));
+          if (!made) throw new Error("the browser returned no picture");
+          const bytes = new Uint8Array(await made.arrayBuffer());
+          if (format === "jpeg") download(name + ".jpg", jpegWithDpi(bytes, dpi));
+          else download(name + ".png", pngWithDpi(bytes, dpi));
+        }
+        finish();
+      } catch (error) {
+        finish("This browser could not make a picture of " + width + " × " + height + " pixels (" + dpi + " dpi). Please choose a lower picture resolution in Settings.");
+      } finally {
+        URL.revokeObjectURL(url);
+      }
     };
-    image.onerror = () => { URL.revokeObjectURL(url); showMessage("The plot could not be turned into a picture in this browser."); };
+    image.onerror = () => { URL.revokeObjectURL(url); finish("The plot could not be turned into a picture in this browser."); };
     image.src = url;
   }
 
-  /* File formats of the downloads: remembered on this computer, and not part of the analysis settings. */
+  /* File formats and picture resolution of the downloads: remembered on this computer, and not part of the analysis settings. */
   function loadDownloads() {
     try {
       const saved = JSON.parse(localStorage.getItem(DOWNLOADS_KEY) || "null") || {};
       if (saved.results in RESULT_FORMATS) state.downloads.results = saved.results;
       if (saved.image in IMAGE_FORMATS) state.downloads.image = saved.image;
+      if (IMAGE_DPI.includes(saved.dpi)) state.downloads.dpi = saved.dpi;
     } catch (error) { /* no saved choice */ }
     showDownloads();
   }
@@ -1449,12 +1553,13 @@
   function showDownloads() {
     $("set-results-format").value = state.downloads.results;
     $("set-image-format").value = state.downloads.image;
+    $("set-image-dpi").value = String(state.downloads.dpi);
     $("csv-button").textContent = "Download results (." + state.downloads.results + ")";
-    $("png-button").textContent = "Download plot (." + (state.downloads.image === "jpeg" ? "jpg" : state.downloads.image) + ")";
+    $("png-button").textContent = "Download plot (." + (state.downloads.image === "jpeg" ? "jpg" : state.downloads.image) + ", " + state.downloads.dpi + " dpi)";
   }
 
   function downloadsChanged() {
-    state.downloads = { results: $("set-results-format").value, image: $("set-image-format").value };
+    state.downloads = { results: $("set-results-format").value, image: $("set-image-format").value, dpi: Number($("set-image-dpi").value) };
     try { localStorage.setItem(DOWNLOADS_KEY, JSON.stringify(state.downloads)); } catch (error) { /* private mode */ }
     showDownloads();
   }
@@ -1542,6 +1647,8 @@
     }
     $("set-results-format").addEventListener("change", downloadsChanged);
     $("set-image-format").addEventListener("change", downloadsChanged);
+    for (const dpi of IMAGE_DPI) $("set-image-dpi").append(el("option", { value: String(dpi), text: dpi + " dpi" }));
+    $("set-image-dpi").addEventListener("change", downloadsChanged);
     loadDownloads();
     $("reset-sample").addEventListener("click", async () => {
       const now = current();
@@ -1564,7 +1671,7 @@
   }
 
   // for automated checks of the page
-  window.cgeTest = { state, loadDemo, resultsWorkbook, resultsCsv, makeTiff,
+  window.cgeTest = { state, loadDemo, resultsWorkbook, resultsCsv, makeTiff, pngWithDpi, jpegWithDpi,
     addFile: (name, text) => whenReady(() => (text.slice(0, 5000).includes("Peak ID") ? addPeakTable(name, text) : addFile(name, text))) };
 
   setup();
