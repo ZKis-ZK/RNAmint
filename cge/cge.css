@@ -134,6 +134,11 @@
 
 .cge-toolbar-right { display: flex; gap: 0.5rem; flex-wrap: wrap; }
 
+/* standard method or custom settings */
+.cge-method { display: flex; align-items: baseline; gap: 0.4rem 0.8rem; flex-wrap: wrap; margin: 0 0 0.9rem; color: var(--muted); font-size: 0.82rem; line-height: 1.45; }
+.cge-method.custom { padding: 0.5rem 0.75rem; border: 1px solid #ecd9a4; border-radius: var(--radius-sm); background: #fdf7e6; color: #6b4e00; }
+.cge-method.custom .chip, .cge-method.custom .link-button { color: inherit; }
+
 .field { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.8rem; font-weight: 600; color: var(--muted-strong); }
 
 .cge-page select, .cge-page input[type="number"] {
@@ -341,6 +346,13 @@
 .key-main { background: rgba(37, 125, 224, 0.45); }
 .key-other { background: rgba(244, 114, 48, 0.45); }
 
+.cge-replicate-block { padding: 0.2rem 0.7rem 0.8rem; border-top: 1px solid var(--line); }
+.cge-replicate-block h3 { margin: 0.7rem 0 0.3rem; font-size: 0.9rem; }
+.cge-replicates td, .cge-replicates th { border-bottom: 1px solid #edf2f4; }
+.cge-replicates thead th { position: static; background: none; }
+.cge-replicate-block .hint { margin-top: 0.4rem; }
+#replicate-table { overflow-x: auto; }
+
 .cge-peaks { margin-top: 0.2rem; }
 .cge-peaks td, .cge-peaks th { border-bottom: 1px solid #edf2f4; }
 .cge-peaks thead th { position: static; background: none; }
@@ -352,7 +364,7 @@
 .cge-about details { border-top: 1px solid var(--line); padding: 0.7rem 0; }
 .cge-about summary { font-weight: 700; color: var(--ink); cursor: pointer; }
 .cge-about p, .cge-about li { color: var(--muted-strong); font-size: 0.92rem; line-height: 1.6; }
-.cge-about ol { padding-left: 1.2rem; }
+.cge-about ol, .cge-about ul { padding-left: 1.2rem; }
 .cge-about a { color: var(--brand-deep); font-weight: 600; }
 
 body.busy .cge-panes { opacity: 0.6; }
@@ -371,6 +383,7 @@ body.busy .cge-panes { opacity: 0.6; }
   body.cge-page::before { display: none; }
   .print-only { display: block; padding: 0; font-size: 9pt; }
   .print-only h1 { margin: 0 0 4pt; font-size: 15pt; }
+  .print-only h2 { margin: 10pt 0 2pt; font-size: 11pt; }
   .print-only .cge-table { font-size: 8pt; margin: 8pt 0 12pt; }
   .print-only .cge-table th, .print-only .cge-table td { padding: 2pt 4pt; border-bottom: 0.5pt solid #c8d8da; }
   .print-only .cge-table thead th { position: static; }

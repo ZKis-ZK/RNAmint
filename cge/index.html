@@ -8,14 +8,14 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://cdn.jsdelivr.net 'wasm-unsafe-eval'; connect-src 'self' https://cdn.jsdelivr.net; worker-src blob:; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'">
   <meta name="robots" content="noindex">
   <title>CGE integrity | RNA MINT</title>
-  <meta name="description" content="RNA integrity from capillary gel electrophoresis electropherograms (Agilent ProSize exports) by Gaussian peak fitting. For mRNA, saRNA and circRNA. Files are analysed in your browser and are not uploaded.">
+  <meta name="description" content="RNA integrity from capillary gel electrophoresis electropherograms (Agilent ProSize exports) by peak fitting with a fixed standard method. For mRNA, saRNA and circRNA. Files are analysed in your browser and are not uploaded.">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/styles.css">
-  <link rel="stylesheet" href="cge.css">
+  <link rel="stylesheet" href="cge.css?v=0.2.0">
   <link rel="canonical" href="https://rnamint.com/cge/">
 </head>
 <body class="cge-page">
@@ -76,6 +76,8 @@
         </div>
       </div>
 
+      <p class="cge-method" id="method-note" role="status"></p>
+
       <form class="cge-settings" id="settings-panel" hidden>
         <fieldset>
           <legend>Analysis window</legend>
@@ -92,6 +94,11 @@
             <input type="number" id="set-prominence" min="1" max="50" step="1"></label>
           <label class="field"><span>Fit the width above (% of peak height)</span>
             <input type="number" id="set-fit-level" min="20" max="90" step="5"></label>
+          <label class="field"><span>Peak shape</span>
+            <select id="set-peak-shape">
+              <option value="tail">Gaussian with a tail (as RNA ladder peaks)</option>
+              <option value="gaussian">Gaussian only</option>
+            </select></label>
         </fieldset>
         <fieldset>
           <legend>Areas and limits</legend>
@@ -106,8 +113,8 @@
             <input type="number" id="set-min-peak" min="0" max="100000" step="5"></label>
         </fieldset>
         <div class="cge-settings-foot">
-          <button type="button" class="cge-button quiet" id="settings-reset">Back to defaults</button>
-          <span class="hint">Settings apply to all samples and are remembered on this computer.</span>
+          <button type="button" class="cge-button quiet" id="settings-reset">Back to the standard method</button>
+          <span class="hint">Settings apply to all samples and are remembered on this computer. Results with changed settings are marked as custom on this page, in the CSV file and in the report.</span>
         </div>
       </form>
 
@@ -120,6 +127,11 @@
               </thead>
               <tbody id="sample-rows"></tbody>
             </table>
+          </div>
+          <div class="cge-replicate-block" id="replicate-block" hidden>
+            <h3>Wells with the same sample name</h3>
+            <div id="replicate-table"></div>
+            <p class="hint">Mean, standard deviation and range of the integrity (%). "Check": the wells differ by more than 5 points, or their main peaks differ.</p>
           </div>
         </div>
 
@@ -180,21 +192,39 @@
     <section class="cge-about">
       <details>
         <summary>How the integrity is calculated</summary>
+        <p>Every sample is analysed with the same fixed rules (the standard method). Nothing is adjusted by hand unless you change a sample yourself, and such samples are marked "edited".</p>
         <ol>
           <li><strong>Axis.</strong> The trace is analysed against migration time (the data points are evenly spaced in time).
-            Peaks of one RNA species are close to Gaussian on this axis. Sizes in nt are used to place the limits and to report the results.</li>
+            Sizes in nt are used to place the limits and to report the results.</li>
           <li><strong>Main peak.</strong> The tallest peak after the lower marker. You can pick another peak.</li>
-          <li><strong>Window.</strong> From the end of the lower marker to 1.175 × the main-peak size (3 × for circRNA, so that the neighbouring peaks are included).</li>
-          <li><strong>Baseline.</strong> A straight line through the quietest point before the main peak and the quietest point after the window.</li>
-          <li><strong>Peak fitting.</strong> Each peak is fitted with a Gaussian that keeps the measured height of the peak:
-            it is centred on the top, has the height of the top, and takes its width from the upper part of the peak.
+          <li><strong>Window.</strong> From the end of the lower marker (100 nt at the latest) to 1.175 × the main-peak size (3 × for circRNA, so that the neighbouring peaks are included).</li>
+          <li><strong>Baseline.</strong> The straight line that lies under the trace and touches it at two points, placed so that it leaves the smallest area in the window.
+            No part of the trace is below it. The result does not change if the whole trace is shifted up or down or is tilted.
+            If you move a baseline point, the baseline is the straight line between the two points and is level outside them.</li>
+          <li><strong>Peak fitting.</strong> Each peak is fitted with a peak shape that keeps the measured height of the peak:
+            a Gaussian centred on the top, with the height of the top, and with the width of each side taken from the upper part of that side.
+            A peak of a single RNA species also has a small tail towards larger sizes. Its shape was measured on the RNA ladder peaks of 347 plates (it adds 7 % to the area), and each peak gets this tail as far as signal is there.
             Overlapping peaks are fitted one at a time after subtracting the others, until the result is stable.
             Broad humps of fragments are not fitted. They stay in the total area.</li>
-          <li><strong>Integrity.</strong> Area of the main-peak Gaussian ÷ total area of the baseline-corrected signal in the window × 100.</li>
+          <li><strong>Integrity.</strong> Area of the main peak ÷ total area of the baseline-corrected signal in the window × 100.</li>
         </ol>
-        <p>A peak of a single RNA species is not exactly Gaussian. On the RNA ladder, the fitted Gaussian holds about 89 to 96 % of the area of a peak, so a sample with no fragments at all reads slightly below 100 %.</p>
+        <p>A sample with one clean peak and no fragments reads close to 100 %. On the RNA ladder, the fitted peak holds 98 % of the measured area of a peak (typical range 90 to 101 %).</p>
         <p>The RNA type is guessed from the sample name first ("circ", "sa", "mRNA"), then from the size of the main peak (7,000 nt or more: saRNA).
           A second peak next to the main peak is marked "check", as possible circRNA. Check the guess and correct it in the table.</p>
+      </details>
+      <details>
+        <summary>What "Check" means</summary>
+        <p>The same checks are made on every sample. A sample is marked "Check" if one of them fails. The number is still shown, so that you can decide.</p>
+        <ul>
+          <li><strong>Low signal.</strong> The main peak is lower than 100 RFU.</li>
+          <li><strong>Detector overloaded.</strong> The main peak reaches 60,000 RFU or more. The top of the peak is cut off, so the integrity reads too low. Dilute the sample and run it again.</li>
+          <li><strong>Baseline not straight.</strong> The baseline is drawn a second way (touching the trace on both sides of the main peak). If the total area changes by more than 10 %, the trace has a curved or stepped baseline and the result depends on where the line is drawn.</li>
+          <li><strong>Fit does not follow the peak.</strong> The fitted peaks describe the top of the main peak poorly (R² below 0.90), for example a split peak.</li>
+          <li><strong>Main peak wider than the window.</strong> Less than half of the fitted main peak is inside the window. This is a smear, not a peak.</li>
+          <li><strong>Integrity above 100 %.</strong> The fitted main peak is larger than the measured signal by more than 2 points. Very clean samples can read up to 102 % without a mark.</li>
+          <li><strong>End of the trace or lower marker too close.</strong> The window is cut, or there is too little trace to place the baseline.</li>
+        </ul>
+        <p>Wells with the same sample name are listed together under the table, with their mean and standard deviation. They are marked if they differ by more than 5 points or if their main peaks differ.</p>
       </details>
       <details>
         <summary>About this tool</summary>
@@ -203,6 +233,7 @@
         <p>The analysis runs in your browser with <a href="https://pyodide.org/" rel="noopener">Pyodide</a>. The page downloads the analysis software and nothing else. It sends no data.</p>
         <p>This is a beta version. Check the fits in the plots before you use the numbers.</p>
         <p id="about-version"></p>
+        <p><strong>Version 0.2.0</strong> changed the method, so its results differ from version 0.1.0: the baseline is now a line touching the trace from below, each side of a peak has its own width, and peaks have the tail measured on the RNA ladder. Integrity values are a few points higher than with 0.1.0. Analyse samples that are to be compared with the same version.</p>
       </details>
     </section>
   </main>
@@ -222,6 +253,6 @@
     </div>
   </footer>
 
-  <script src="app.js"></script>
+  <script src="app.js?v=0.2.0"></script>
 </body>
 </html>

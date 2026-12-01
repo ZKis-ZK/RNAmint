@@ -17,15 +17,19 @@ Method, for each trace:
   3. The main peak is the tallest peak after the lower marker (or the peak the
      user picked). Its size is P.
   4. The analysis window runs from window_lower x P to window_upper x P.
-  5. The baseline is a straight line through two quiet points, one on each side
-     of the window.
-  6. Each peak in the window is fitted with a Gaussian that keeps the measured
-     height of the peak: the Gaussian is centred on the apex, has the apex
-     height, and takes its width from the top part of the peak. Peaks are
-     fitted one at a time after subtracting the others, and this is repeated
-     until the result is stable (deconvolution of overlapping peaks).
-  7. Integrity (%) = area of the main-peak Gaussian / total area of the
+  5. The baseline is the straight line that touches the trace from below on
+     both sides of the main peak. No part of the trace lies below it, and it
+     does not change if the whole trace is offset or tilted.
+  6. Each peak in the window is fitted with a peak shape that keeps the
+     measured height of the peak: a Gaussian centred on the apex, with the apex
+     height and a width taken from the top part of the peak, plus the small
+     tail towards later migration that single RNA species show on this
+     instrument (measured on RNA ladder peaks). Peaks are fitted one at a time
+     after subtracting the others, and this is repeated until the result is
+     stable (deconvolution of overlapping peaks).
+  7. Integrity (%) = area of the main peak / total area of the
      baseline-corrected signal in the window x 100.
+  8. Fixed quality checks flag the traces that need a look.
 
 Copyright (c) 2026 The University of Sheffield. MIT licence (see LICENSE).
 """
@@ -38,7 +42,7 @@ import re
 
 import numpy as np
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 RNA_TYPES = ("mRNA", "saRNA", "circRNA")
 
@@ -58,6 +62,7 @@ DEFAULT_SETTINGS = {
     "fit_neighbours": True,      # fit the other peaks in the window as well
     "peak_prominence": 5.0,      # a peak counts if it stands out by this % of the main peak
     "fit_level": 40.0,           # the width is fitted to the part of the peak above this % of its height
+    "peak_tail": True,           # peaks have the tail of a single RNA species (False: Gaussian only)
     "max_peaks": 8,              # largest number of peaks fitted in one window
     "min_size_nt": 0.0,          # ignore everything below this size (0 = end of the lower marker)
     "min_peak_rfu": 30.0,        # traces whose tallest peak is lower than this have no peak
@@ -66,13 +71,28 @@ DEFAULT_SETTINGS = {
     "flag_low_signal_rfu": 100.0,  # flag if the main peak is lower than this
 }
 
+# Fixed parts of the method. They are the same for every sample and are not settings.
 LM_SEARCH_NT = 40.0      # the lower marker (15 nt) is looked for below this size
-LM_TAIL_NT = 100.0       # the signal dips after the lower marker; baseline anchors stay above this size
-ANCHOR_SMOOTH = 11       # data points averaged when looking for a baseline anchor
-ANCHOR_REACH = 1.15      # the right-hand anchor is looked for up to this multiple of the window end
-ANCHOR_MIN_POINTS = 15   # shortest stretch in which an anchor is looked for
+LM_TAIL_NT = 100.0       # the lower marker has ended by this size; the baseline stays above it
+BASELINE_SMOOTH = 11     # data points averaged before the baseline is placed
+BASELINE_REACH = 2.0     # the baseline may touch the trace up to this multiple of the size at the window end
+BASELINE_MIN_POINTS = 15 # shortest stretch on one side of the main peak that can hold the baseline
+BASELINE_NOISE_LIFT = 0.65  # a line that touches a noisy trace from below runs this multiple of the noise too low
+FLANK_RATIO = 1.3        # the wider flank of a peak counts up to this multiple of the narrower one
 SHOULDER_FRACTION = 0.10 # a shoulder is fitted if it is taller than this share of the main peak
 MAX_WIDTH_RATIO = 3.0    # humps wider than this multiple of the main-peak width are smear, not peaks
+
+# Peak shape of a single RNA species: a two-sided Gaussian plus a tail towards
+# later migration. Measured on the RNA ladder peaks of 347 plates: the tail
+# adds 7 % to the area of the peak.
+TAIL_HEIGHT = 0.0525     # height of the tail part, relative to the peak height
+TAIL_WIDTH = 3.65        # width of the tail part, relative to the width of the right-hand side
+
+# Quality checks
+OVERLOAD_RFU = 60000.0   # the detector stops near 63,500 RFU
+CHECK_BASELINE_DOUBT = 10.0  # flag if the two ways of drawing the baseline differ by more than this % of the total area
+CHECK_MAIN_SHARE = 50.0      # flag if less than this % of the main peak lies inside the window
+CHECK_INTEGRITY_ABOVE = 102.0  # flag if the integrity is above this %; clean peaks read 100 % give or take 2
 
 
 # ----------------------------------------------------------------------------
@@ -189,6 +209,60 @@ def gaussian(u, height, centre, sigma):
     return height * np.exp(-0.5 * ((u - centre) / sigma) ** 2)
 
 
+def two_sided_gaussian(u, height, centre, sigma_left, sigma_right):
+    """A Gaussian whose two sides have their own widths. The height is the same."""
+    d = u - centre
+    return height * np.exp(-0.5 * (d / np.where(d < 0, sigma_left, sigma_right)) ** 2)
+
+
+def peak_tail(u, height, centre, sigma_right):
+    """The tail of a peak towards later migration (zero before the centre and at the centre)."""
+    t = (u - centre) / sigma_right
+    extra = TAIL_HEIGHT * (np.exp(-0.5 * (t / TAIL_WIDTH) ** 2) - np.exp(-0.5 * t * t))
+    return height * np.where(t > 0, extra, 0.0)
+
+
+def peak_shape(u, component, tail=True):
+    """Signal of one RNA species: two-sided Gaussian, with the tail if asked for.
+
+    component is (height, centre, sigma, sigma_left, sigma_right) as returned
+    by fit_height_kept.
+    """
+    height, centre, _, sigma_left, sigma_right = component
+    curve = two_sided_gaussian(u, height, centre, sigma_left, sigma_right)
+    return curve + peak_tail(u, height, centre, sigma_right) if tail else curve
+
+
+def lower_hull(s, start, stop):
+    """Data points at which a band stretched under s[start..stop] touches it."""
+    hull = []
+    for i in range(start, stop + 1):
+        while len(hull) >= 2:
+            a, b = hull[-2], hull[-1]
+            if (s[b] - s[a]) * (i - a) >= (s[i] - s[a]) * (b - a):
+                hull.pop()
+            else:
+                break
+        hull.append(i)
+    return hull
+
+
+def touching_line(s, start, stop, i_peak):
+    """The straight line that touches s from below on both sides of a peak.
+
+    No point of s[start..stop] lies below the line, and the line stays the
+    same if s is offset or tilted. Returns the two data points at which it
+    touches, or None.
+    """
+    if not (start < i_peak < stop):
+        return None
+    hull = lower_hull(s, start, stop)
+    for a, b in zip(hull[:-1], hull[1:]):
+        if a < i_peak <= b or a <= i_peak < b:
+            return a, b
+    return None
+
+
 def index_of_size(size, value):
     """Fractional data point number at which the trace reaches a size."""
     return float(np.interp(value, size, np.arange(len(size), dtype=float)))
@@ -202,7 +276,8 @@ def marker_end(size, smooth):
     """Data point at which the lower marker has ended.
 
     The lower marker is the tallest point below LM_SEARCH_NT. Its end is the
-    first point after it that is lower than the 15 points that follow.
+    first point after it that is lower than the 15 points that follow, and at
+    the latest the point at LM_TAIL_NT.
     """
     limit = int(np.searchsorted(size, LM_SEARCH_NT))
     n = len(size)
@@ -210,7 +285,8 @@ def marker_end(size, smooth):
         return 0
     i = int(np.argmax(smooth[:limit]))
     look = 15
-    while i + 1 < n:
+    last = min(n, int(np.searchsorted(size, LM_TAIL_NT)))
+    while i + 1 < last:
         ahead = smooth[i + 1:i + 1 + look]
         if len(ahead) == 0 or smooth[i] <= ahead.min():
             break
@@ -263,10 +339,14 @@ def flank_sigma(r, i_top, height, centre, level, side):
 
 
 def fit_height_kept(r, i_detected, level, previous_sigma=None):
-    """Gaussian that keeps the measured height of a peak.
+    """Two-sided Gaussian that keeps the measured height of a peak.
 
     r is the signal left after subtracting the baseline and the other peaks.
-    Returns (height, centre, sigma, sigma_left, sigma_right) or None.
+    Each side takes its width from its own flank. A flank that is much wider
+    than the other carries a shoulder, so it counts up to FLANK_RATIO x the
+    other flank only.
+    Returns (height, centre, sigma, sigma_left, sigma_right) or None; sigma is
+    the mean of the two sides.
     """
     lo = max(1, i_detected - 2)
     hi = min(len(r) - 2, i_detected + 2)
@@ -280,21 +360,22 @@ def fit_height_kept(r, i_detected, level, previous_sigma=None):
     right = flank_sigma(r, i_top, height, centre, level, +1)
     both = [s for s in (left, right) if math.isfinite(s)]
     if len(both) == 2:
-        # a flank that is much wider carries a shoulder: use the cleaner one
-        sigma = min(both) if max(both) > 1.3 * min(both) else 0.5 * (left + right)
+        left, right = min(left, FLANK_RATIO * right), min(right, FLANK_RATIO * left)
     elif len(both) == 1:
-        sigma = both[0]
+        left = right = both[0]
     else:
-        sigma = previous_sigma if previous_sigma else 2.0
-    sigma = max(0.6, min(sigma, 150.0))
-    return height, centre, sigma, left, right
+        left = right = previous_sigma if previous_sigma else 2.0
+    left = max(0.6, min(left, 150.0))
+    right = max(0.6, min(right, 150.0))
+    return height, centre, 0.5 * (left + right), left, right
 
 
-def deconvolve(z, detected, level):
-    """Fit one height-kept Gaussian per detected peak, each on what the others leave.
+def deconvolve(z, detected, level, tail=True):
+    """Fit one height-kept peak per detected peak top, each on what the others leave.
 
     z         baseline-corrected signal
     detected  data points of the peak tops; the first one is the main peak
+    tail      peaks have the tail of a single RNA species
     Returns (components, curves). A component is (height, centre, sigma,
     sigma_left, sigma_right), or None if that peak could not be fitted.
     """
@@ -322,7 +403,7 @@ def deconvolve(z, detected, level):
             else:
                 largest_change = 1.0
             components[k] = fitted
-            curves[k] = gaussian(u, fitted[0], fitted[1], fitted[2])
+            curves[k] = peak_shape(u, fitted, tail)
         if largest_change < 1e-4:
             break
     return components, curves
@@ -495,8 +576,6 @@ def analyse_trace(size, y, settings=None, override=None, name=""):
         i_main = int(candidates[np.argmax(above[candidates])])
     main_height_raw, main_centre_raw = apex(smooth3 - floor, i_main)
     main_size = size_at_index(size, main_centre_raw)
-    rough = fit_height_kept(smooth3 - floor, i_main, 0.5)
-    rough_sigma = rough[2] if rough else 3.0
 
     # RNA type
     # a neighbour counts if it is a peak of its own, not a bump on a smear
@@ -528,41 +607,61 @@ def analyse_trace(size, y, settings=None, override=None, name=""):
     i_lo = max(i_lo, 0)
     i_hi = min(i_hi, n - 1)
 
-    # baseline: straight line through a quiet point on each side
-    smooth_anchor = moving_average(y, ANCHOR_SMOOTH)
-
-    def quiet_point(start, stop):
-        start = max(0, min(start, n - 1))
-        stop = max(start, min(stop, n - 1))
-        i = start + int(np.argmin(smooth_anchor[start:stop + 1]))
-        return i, float(smooth_anchor[i])
-
-    if override.get("baseline_left_nt"):
-        i_left = int(round(index_of_size(size, float(override["baseline_left_nt"]))))
-        i_left = max(0, min(i_left, n - 1))
-        b_left = float(smooth_anchor[i_left])
+    # Baseline: the straight line that lies under the smoothed trace and
+    # touches it at two points. Of the lines that do so, it is the one that
+    # leaves the smallest area in the window (the side of a band stretched
+    # under the trace that passes under the middle of the window).
+    smooth_base = moving_average(y, BASELINE_SMOOTH)
+    i_start = i_tail if i_main - i_tail >= BASELINE_MIN_POINTS else i_marker
+    if i_main - i_start < BASELINE_MIN_POINTS:
+        flags.append("the main peak is close to the lower marker: check the baseline")
+    if n - 1 - i_hi >= BASELINE_MIN_POINTS:
+        i_reach = int(math.floor(index_of_size(size, min(float(size[-1]), BASELINE_REACH * float(size[i_hi])))))
+        i_reach = min(max(i_reach, i_hi + 2 * BASELINE_MIN_POINTS), n - 1)
     else:
-        stop = max(i_lo, i_main - int(ANCHOR_SMOOTH) - int(4 * rough_sigma))
-        if stop - i_tail >= ANCHOR_MIN_POINTS:
-            i_left, b_left = quiet_point(i_tail, stop)
-        else:
-            i_left, b_left = quiet_point(i_marker, max(i_marker, stop))
-            if stop - i_marker < ANCHOR_MIN_POINTS:
-                flags.append("the main peak is close to the lower marker: check the baseline")
-    if override.get("baseline_right_nt"):
-        i_right = int(round(index_of_size(size, float(override["baseline_right_nt"]))))
-        i_right = max(0, min(i_right, n - 1))
-        b_right = float(smooth_anchor[i_right])
-    elif n - 1 - i_hi >= ANCHOR_MIN_POINTS:
-        reach = int(math.floor(index_of_size(size, ANCHOR_REACH * size[i_hi])))
-        i_right, b_right = quiet_point(i_hi, max(reach, i_hi + 2 * ANCHOR_MIN_POINTS))
-    else:
-        i_right, b_right = quiet_point(min(i_hi, i_main + int(4 * rough_sigma)), i_hi)
+        i_reach = n - 1
         flags.append("the trace ends just after the window: check the baseline")
-    if i_right <= i_left:
-        i_right = min(n - 1, i_left + 1)
-    slope = (b_right - b_left) / (i_right - i_left)
-    baseline = b_left + slope * (np.clip(u, i_left, i_right) - i_left)
+
+    def line_under(i_under):
+        """Baseline (level at point 0, slope) that touches the trace around a data point."""
+        i_under = min(max(i_under, i_start + 1), i_reach - 1)
+        touch = touching_line(smooth_base, i_start, i_reach, i_under)
+        if touch is None:
+            return float(smooth_base[i_main]), 0.0
+        a, b = touch
+        rise = (float(smooth_base[b]) - float(smooth_base[a])) / (b - a)
+        # the line touches the lowest points of the noise: lift it to the middle of the noise
+        return float(smooth_base[a]) - rise * a + BASELINE_NOISE_LIFT * noise, rise
+
+    level, slope = line_under(int(round(0.5 * (i_lo + i_hi))))
+    baseline = level + slope * u
+    # The second way to draw the line, for the quality check: touching the
+    # trace on both sides of the main peak.
+    other_level, other_slope = line_under(i_main)
+    # The two points shown on the plot: where the trace leaves the line on each
+    # side of the main peak.
+    gap = smooth_base - baseline
+    on_line = max(3.0 * noise, 0.002 * tallest)
+    before = gap[i_start:i_main]
+    close = np.where(before <= on_line)[0]
+    i_left = i_start + int(close[-1] if len(close) else np.argmin(before))
+    after = gap[i_main + 1:i_reach + 1]
+    close = np.where(after <= on_line)[0]
+    i_right = i_main + 1 + int(close[0] if len(close) else np.argmin(after))
+    b_left, b_right = float(baseline[i_left]), float(baseline[i_right])
+    baseline_set = bool(override.get("baseline_left_nt") or override.get("baseline_right_nt"))
+    if baseline_set:
+        # the user moved a point: the baseline is the straight line between
+        # the two points and is level outside them
+        if override.get("baseline_left_nt"):
+            i_left = int(round(index_of_size(size, float(override["baseline_left_nt"]))))
+        if override.get("baseline_right_nt"):
+            i_right = int(round(index_of_size(size, float(override["baseline_right_nt"]))))
+        i_left = max(0, min(i_left, n - 2))
+        i_right = max(i_left + 1, min(i_right, n - 1))
+        b_left, b_right = float(smooth_base[i_left]), float(smooth_base[i_right])
+        slope = (b_right - b_left) / (i_right - i_left)
+        baseline = b_left + slope * (np.clip(u, i_left, i_right) - i_left)
     z = y - baseline
 
     # peaks in the window
@@ -578,7 +677,8 @@ def analyse_trace(size, y, settings=None, override=None, name=""):
 
     # deconvolution with the peak heights kept
     level = min(max(cfg["fit_level"] / 100.0, 0.2), 0.9)
-    components, curves = deconvolve(z, detected, level)
+    tail = bool(cfg["peak_tail"])
+    components, curves = deconvolve(z, detected, level, tail)
     if components[0] is None:
         return _empty_result("no_peak", "The main peak could not be fitted.")
     # A hump much wider than the main peak is a smear of fragments, not a peak
@@ -589,7 +689,7 @@ def analyse_trace(size, y, settings=None, override=None, name=""):
         if len(keep) == len(detected):
             break
         detected = [detected[k] for k in keep]
-        components, curves = deconvolve(z, detected, level)
+        components, curves = deconvolve(z, detected, level, tail)
         if components[0] is None:
             return _empty_result("no_peak", "The main peak could not be fitted.")
     n_distinct = len(detected)
@@ -615,7 +715,21 @@ def analyse_trace(size, y, settings=None, override=None, name=""):
                     continue
                 detected.append(p)
                 components.append(fitted)
-                curves.append(gaussian(u, fitted[0], fitted[1], fitted[2]))
+                curves.append(peak_shape(u, fitted, tail))
+
+    # A tail counts only as far as the signal is there: each peak gets its
+    # Gaussian, plus its tail where signal is left over, the main peak first.
+    cores = [np.zeros(n) if c is None else two_sided_gaussian(u, c[0], c[1], c[3], c[4]) for c in components]
+    if tail:
+        left_over = z - sum(cores)
+        for k, component in enumerate(components):
+            if component is None:
+                continue
+            credit = np.clip(left_over, 0.0, peak_tail(u, component[0], component[1], component[4]))
+            left_over = left_over - credit
+            curves[k] = cores[k] + credit
+    else:
+        curves = cores
 
     # areas
     window = slice(i_lo, i_hi + 1)
@@ -632,24 +746,31 @@ def analyse_trace(size, y, settings=None, override=None, name=""):
         height, centre, sigma, sigma_left, sigma_right = component
         model += curves[k]
         area = float(np.trapezoid(curves[k][window] * step[window]))
-        left_nt = size_at_index(size, centre - 1.1774 * sigma)
-        right_nt = size_at_index(size, centre + 1.1774 * sigma)
+        left_nt = size_at_index(size, centre - 1.1774 * sigma_left)
+        right_nt = size_at_index(size, centre + 1.1774 * sigma_right)
+        drawn = np.where(curves[k] > 0.0005 * height)[0]
+        first, last = (int(drawn[0]), int(drawn[-1])) if len(drawn) else (int(round(centre)), int(round(centre)))
         peaks.append({
             "main": k == 0,
             "shoulder": k >= n_distinct,
             "size_nt": size_at_index(size, centre),
             "centre_point": centre,
             "sigma_points": sigma,
+            "sigma_left_points": sigma_left,
+            "sigma_right_points": sigma_right,
             "height_rfu": height,
             "measured_height_rfu": float(z[int(round(centre))]),
             "fwhm_nt": right_nt - left_nt,
             "area": area,
+            "tail_percent_of_peak": 100.0 * float(np.sum((curves[k] - cores[k])[window] * step[window])) / area if area > 0 else None,
             "percent_of_total": 100.0 * area / total_area if total_area > 0 else None,
+            "curve_start": first,
+            "curve": [round(float(v), 1) for v in curves[k][first:last + 1]],
         })
     peaks.sort(key=lambda p: p["size_nt"])
     main = [p for p in peaks if p["main"]][0]
 
-    # how well the Gaussian describes the top of the main peak
+    # how well the fitted peaks describe the top of the main peak
     centre, sigma = main["centre_point"], main["sigma_points"]
     a = max(i_lo, int(math.floor(centre - 2.0 * sigma)))
     b = min(i_hi, int(math.ceil(centre + 2.0 * sigma)))
@@ -659,15 +780,34 @@ def analyse_trace(size, y, settings=None, override=None, name=""):
 
     integrity = 100.0 * main["area"] / total_area if total_area > 0 else None
     assigned = sum(p["area"] for p in peaks)
+
+    # quality checks, the same for every trace
+    a3 = max(0, int(math.floor(centre - 3.0 * sigma)))
+    b3 = min(n - 1, int(math.ceil(centre + 3.0 * sigma)))
+    total_points = float(np.trapezoid(z[window]))
+    if baseline_set or total_points <= 0:
+        baseline_doubt = None
+    else:
+        other = other_level + other_slope * u
+        baseline_doubt = 100.0 * abs(float(np.trapezoid((other - baseline)[window]))) / total_points
+    whole_main = float(np.sum(curves[0] * step))
+    main_inside = 100.0 * main["area"] / whole_main if whole_main > 0 else None
     if integrity is None:
         flags.append("the total area is not positive")
-    else:
-        if integrity > 100.5:
-            flags.append("integrity above 100 %")
+    elif integrity > CHECK_INTEGRITY_ABOVE:
+        flags.append("integrity above 100 %: the fitted main peak is larger than the measured signal")
+    if float(y[a3:b3 + 1].max()) >= OVERLOAD_RFU:
+        flags.append("the main peak overloads the detector (%s RFU or more): dilute the sample and run it again"
+                     % format(int(OVERLOAD_RFU), ","))
     if main["height_rfu"] < cfg["flag_low_signal_rfu"]:
         flags.append("low signal (main peak %.0f RFU)" % main["height_rfu"])
     if fit_r2 is not None and fit_r2 < cfg["flag_fit_r2"]:
-        flags.append("the fitted Gaussian does not follow the main peak closely (R2 %.2f)" % fit_r2)
+        flags.append("the fitted peak does not follow the main peak closely (R2 %.2f)" % fit_r2)
+    if main_inside is not None and main_inside < CHECK_MAIN_SHARE:
+        flags.append("the main peak is wider than the analysis window: this looks like a smear, not a peak")
+    if baseline_doubt is not None and baseline_doubt > CHECK_BASELINE_DOUBT:
+        flags.append("the baseline is not straight: drawn the other way (touching the trace on both sides of "
+                     "the main peak) the total area changes by %.0f %%" % baseline_doubt)
 
     return {
         "status": "flagged" if flags else "ok",
@@ -684,6 +824,9 @@ def analyse_trace(size, y, settings=None, override=None, name=""):
         "other_peaks_percent": 100.0 * (assigned - main["area"]) / total_area if total_area > 0 else None,
         "unassigned_percent": 100.0 * (total_area - assigned) / total_area if total_area > 0 else None,
         "fit_r2": fit_r2,
+        "baseline_doubt_percent": baseline_doubt,
+        "baseline_set_by_user": baseline_set,
+        "main_peak_inside_window_percent": main_inside,
         "total_area": total_area,
         "noise_rfu": noise,
         "marker_end_nt": float(size[i_marker]),
@@ -779,7 +922,7 @@ def web_forget(file_id):
 
 def web_info():
     return json.dumps({"version": VERSION, "defaults": DEFAULT_SETTINGS, "presets": TYPE_PRESETS,
-                       "types": list(RNA_TYPES)})
+                       "types": list(RNA_TYPES), "smooth": BASELINE_SMOOTH})
 
 
 # ----------------------------------------------------------------------------
@@ -798,11 +941,12 @@ def demo_axis(n_points=1150):
     return size
 
 
-def demo_trace(size, peaks, smear=None, seed=0, background=4.0, noise=1.5):
+def demo_trace(size, peaks, smear=None, seed=0, background=4.0, noise=1.5, tail=True):
     """An artificial trace.
 
     peaks  list of (size_nt, height_rfu, sigma_points)
     smear  (from_nt, to_nt, height_rfu) of a fragment smear that rises towards to_nt, or None
+    tail   peaks have the tail of a single RNA species (False: Gaussian peaks)
     """
     n = len(size)
     u = np.arange(n, dtype=float)
@@ -810,7 +954,10 @@ def demo_trace(size, peaks, smear=None, seed=0, background=4.0, noise=1.5):
     y = background + rng.normal(0.0, noise, n)
     y += gaussian(u, 2500.0, index_of_size(size, 15.0), 3.0)            # lower marker
     for peak_size, height, sigma in peaks:
-        y += gaussian(u, height, index_of_size(size, peak_size), sigma)
+        centre = index_of_size(size, peak_size)
+        y += gaussian(u, height, centre, sigma)
+        if tail:
+            y += peak_tail(u, height, centre, sigma)
     if smear:
         start, stop, height = (index_of_size(size, smear[0]), index_of_size(size, smear[1]), smear[2])
         ramp = np.clip((u - start) / max(stop - start, 1.0), 0.0, 1.0) ** 2
@@ -827,10 +974,10 @@ def demo_csv():
         ("A3: mRNA eGFP degraded", demo_trace(size, [(1040, 2500, 5.0)], (150, 1000, 700), 3)),
         ("A4: Sample 4", demo_trace(size, [(4300, 7000, 5.5)], (900, 4150, 500), 4)),
         ("A5: sa eGFP intact", demo_trace(size, [(9500, 8000, 7.0)], (2500, 9100, 350), 5)),
-        ("A6: sa eGFP degraded", demo_trace(size, [(9500, 3000, 7.0)], (800, 9100, 1100), 6)),
+        ("A6: sa eGFP degraded", demo_trace(size, [(9500, 3000, 7.0)], (800, 8600, 1100), 6)),
         ("A7: Sample 7", demo_trace(size, [(11000, 5000, 7.5)], (3000, 10500, 400), 7)),
         ("A8: circ nLuc crude", demo_trace(size, [(1520, 6000, 4.5), (1750, 2600, 4.5), (3300, 1300, 6.0)], (400, 1450, 120), 8)),
-        ("A9: circ nLuc purified", demo_trace(size, [(1520, 9000, 4.5), (1750, 600, 4.5)], None, 9)),
+        ("A9: circ nLuc purified", demo_trace(size, [(1520, 9000, 4.5), (1750, 900, 4.5)], None, 9)),
         ("A10: Sample 10", demo_trace(size, [(1900, 5000, 4.5), (2300, 2400, 5.0)], None, 10)),
         ("A11: Blank", demo_trace(size, [], None, 11)),
         ("A12: Ladder", demo_trace(size, [(s, 4000, 5.0) for s in (200, 500, 1000, 1500, 2000, 3000, 4000, 6000)], None, 12)),

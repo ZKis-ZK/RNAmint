@@ -6,7 +6,9 @@
 
 (() => {
   const PYODIDE_URL = "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/";
-  const SETTINGS_KEY = "cge-settings-v1";
+  const ASSETS = "0.2.0";      // added to the addresses of worker.js and cge_core.py, so that a browser never mixes versions
+  const SETTINGS_KEY = "cge-settings-v2";   // a new key with each new standard method: saved settings start from the standard again
+  const REPLICATE_LIMIT = 5;                  // wells with the same name that differ by more than this many points are marked
   const SVG_NS = "http://www.w3.org/2000/svg";
   const FONT = "'Plus Jakarta Sans', Arial, Helvetica, sans-serif";
   const COLOR = {
@@ -101,8 +103,8 @@
     const status = $("engine-status");
     try {
       const [workerText, source] = await Promise.all([
-        fetch("worker.js").then((r) => { if (!r.ok) throw new Error("worker.js"); return r.text(); }),
-        fetch("cge_core.py").then((r) => { if (!r.ok) throw new Error("cge_core.py"); return r.text(); }),
+        fetch("worker.js?v=" + ASSETS).then((r) => { if (!r.ok) throw new Error("worker.js"); return r.text(); }),
+        fetch("cge_core.py?v=" + ASSETS).then((r) => { if (!r.ok) throw new Error("cge_core.py"); return r.text(); }),
       ]);
       // A worker started from a blob follows this page's content security policy.
       worker = new Worker(URL.createObjectURL(new Blob([workerText], { type: "text/javascript" })));
@@ -147,9 +149,15 @@
     const d = state.info.defaults;
     return {
       rna_type: "auto", window_lower: null, window_upper: null, fit_neighbours: d.fit_neighbours,
-      peak_prominence: d.peak_prominence, fit_level: d.fit_level, area_axis: d.area_axis,
+      peak_prominence: d.peak_prominence, fit_level: d.fit_level, peak_tail: d.peak_tail, area_axis: d.area_axis,
       min_size_nt: d.min_size_nt, min_peak_rfu: d.min_peak_rfu,
     };
+  }
+
+  /* The settings that differ from the standard method (the RNA type is a choice, not a setting). */
+  function changedSettings() {
+    const d = defaultSettings();
+    return Object.keys(d).filter((k) => k !== "rna_type" && state.settings[k] !== d[k]);
   }
 
   function loadSettings() {
@@ -177,6 +185,7 @@
     $("set-neighbours").checked = !!s.fit_neighbours;
     $("set-prominence").value = s.peak_prominence;
     $("set-fit-level").value = s.fit_level;
+    $("set-peak-shape").value = s.peak_tail ? "tail" : "gaussian";
     $("set-area-axis").value = s.area_axis;
     $("set-min-size").value = s.min_size_nt;
     $("set-min-peak").value = s.min_peak_rfu;
@@ -198,6 +207,7 @@
       fit_neighbours: $("set-neighbours").checked,
       peak_prominence: number("set-prominence", d.peak_prominence, 1, 50),
       fit_level: number("set-fit-level", d.fit_level, 20, 90),
+      peak_tail: $("set-peak-shape").value !== "gaussian",
       area_axis: $("set-area-axis").value,
       min_size_nt: number("set-min-size", d.min_size_nt, 0, 1000),
       min_peak_rfu: number("set-min-peak", d.min_peak_rfu, 0, 100000),
@@ -207,9 +217,28 @@
   }
 
   function markChangedSettings() {
-    const d = defaultSettings();
-    const changed = Object.keys(d).filter((k) => k !== "rna_type" && state.settings[k] !== d[k]).length;
+    const changed = changedSettings().length;
     $("settings-button").textContent = changed ? "Settings (" + changed + " changed)" : "Settings";
+    const note = $("method-note");
+    note.textContent = "";
+    note.classList.toggle("custom", changed > 0);
+    if (changed) {
+      note.append(el("span", { class: "chip st-check" }, el("span", { class: "chip-symbol", "aria-hidden": "true", text: "!" }), "Custom settings"),
+        el("span", { text: changed + (changed === 1 ? " setting differs" : " settings differ") + " from the standard method, so the results cannot be compared with results from the standard method." }),
+        el("button", { type: "button", class: "link-button", text: "Back to the standard method", onclick: resetSettings }));
+    } else {
+      note.append(el("span", { class: "chip st-ok" }, el("span", { class: "chip-symbol", "aria-hidden": "true", text: "✓" }), "Standard method " + state.info.version),
+        el("span", { text: "Every sample is analysed with the same fixed rules." }));
+    }
+  }
+
+  function resetSettings() {
+    const type = state.settings.rna_type;
+    state.settings = defaultSettings();
+    state.settings.rna_type = type;
+    writeSettingsToForm();
+    saveSettings();
+    reanalyseAll();
   }
 
   let reanalyseTimer = null;
@@ -416,6 +445,77 @@
     }
   }
 
+  // ------------------------------------------------------------- replicates
+
+  /* Wells of one file with the same sample name and RNA type. */
+  function replicateGroups() {
+    const groups = [];
+    for (const file of state.files) {
+      const byName = new Map();
+      for (const trace of file.traces) {
+        const r = file.results.get(trace.column);
+        const name = (trace.sample || "").trim();
+        if (!isFitted(r) || r.integrity_percent === null || r.integrity_percent === undefined || !name) continue;
+        const key = name.toLowerCase() + "|" + r.rna_type;
+        if (!byName.has(key)) byName.set(key, []);
+        byName.get(key).push({ trace, result: r });
+      }
+      for (const members of byName.values()) {
+        if (members.length < 2) continue;
+        const values = members.map((m) => m.result.integrity_percent);
+        const sizes = members.map((m) => m.result.main_size_nt);
+        const mean = values.reduce((a, b) => a + b, 0) / values.length;
+        const sd = Math.sqrt(values.reduce((a, b) => a + (b - mean) * (b - mean), 0) / (values.length - 1));
+        const range = Math.max(...values) - Math.min(...values);
+        const samePeak = Math.max(...sizes) <= 1.1 * Math.min(...sizes);
+        groups.push({
+          file, members, name: members[0].trace.sample.trim(), type: members[0].result.rna_type,
+          wells: members.map((m) => m.trace.well || m.trace.column).join(", "),
+          n: values.length, mean, sd, range, samePeak,
+          note: !samePeak ? "different main peaks" : range > REPLICATE_LIMIT ? "differ by " + oneDecimal.format(range) + " points" : "",
+        });
+      }
+    }
+    return groups;
+  }
+
+  function replicateOf(file, column) {
+    return replicateGroups().find((g) => g.file === file && g.members.some((m) => m.trace.column === column)) || null;
+  }
+
+  function replicateTable(groups, withFile) {
+    const head = ["Sample", "Wells", "n", "Mean (%)", "SD", "Range", ""];
+    const numeric = new Set(["n", "Mean (%)", "SD", "Range"]);
+    const table = el("table", { class: "cge-table cge-replicates" }, el("thead", {}, el("tr", {},
+      ...head.map((h) => el("th", { scope: "col", class: numeric.has(h) ? "num" : null, text: h })))));
+    const body = el("tbody");
+    let lastFile = null;
+    for (const g of groups) {
+      if (withFile && g.file !== lastFile) {
+        body.append(el("tr", { class: "file-row" }, el("th", { colspan: String(head.length), scope: "colgroup" }, el("span", { class: "file-name", text: g.file.name }))));
+        lastFile = g.file;
+      }
+      body.append(el("tr", {},
+        el("td", { class: "sample-name", text: g.name }), el("td", { text: g.wells }), el("td", { class: "num", text: g.n }),
+        el("td", { class: "num strong", text: g.samePeak ? fmtPercent(g.mean) : "–" }),
+        el("td", { class: "num", text: g.samePeak ? fmtPercent(g.sd) : "–" }),
+        el("td", { class: "num", text: g.samePeak ? fmtPercent(g.range) : "–" }),
+        el("td", {}, g.note ? el("span", { class: "chip st-check", title: "Check: these wells " + g.note + "." },
+          el("span", { class: "chip-symbol", "aria-hidden": "true", text: "!" }), "Check") : null)));
+    }
+    table.append(body);
+    return table;
+  }
+
+  function renderReplicates() {
+    const block = $("replicate-block");
+    const groups = replicateGroups();
+    block.hidden = groups.length === 0;
+    const holder = $("replicate-table");
+    holder.textContent = "";
+    if (groups.length) holder.append(replicateTable(groups, state.files.length > 1));
+  }
+
   // ------------------------------------------------------------------- plot
 
   function niceStep(span, target) {
@@ -458,8 +558,10 @@
 
     let i0 = 0, i1 = n - 1;
     if (fitted && options.view === "window") {
-      const lo = Math.min(result.window_points[0], result.baseline_points[0]);
-      const hi = Math.max(result.window_points[1], result.baseline_points[1]);
+      // the window, and the baseline points if they are not far outside it
+      const [w0, w1] = result.window_points, reach = Math.round(0.3 * (w1 - w0));
+      const lo = Math.min(w0, Math.max(result.baseline_points[0], w0 - reach));
+      const hi = Math.max(w1, Math.min(result.baseline_points[1], w1 + reach));
       const pad = Math.max(12, Math.round(0.05 * (hi - lo)));
       i0 = Math.max(0, lo - pad);
       i1 = Math.min(n - 1, hi + pad);
@@ -522,22 +624,29 @@
 
     let baseline = () => 0, model = () => 0;
     if (fitted) {
+      // The baseline is one straight line through the two baseline points.
+      // If the user moved a point, it is level outside the two points.
       const [pl, pr] = result.baseline_points, [bl, br] = result.baseline_rfu;
-      baseline = (i) => bl + (br - bl) * (clamp(i, pl, pr) - pl) / ((pr - pl) || 1);
+      const level = result.baseline_set_by_user;
+      baseline = (i) => bl + (br - bl) * ((level ? clamp(i, pl, pr) : i) - pl) / ((pr - pl) || 1);
       const peaks = result.peaks;
-      const gauss = (p, i) => p.height_rfu * Math.exp(-0.5 * Math.pow((i - p.centre_point) / p.sigma_points, 2));
-      model = (i) => peaks.reduce((sum, p) => sum + gauss(p, i), 0);
+      // each fitted peak comes from the analysis as its values at the data points
+      const curveAt = (p, i) => {
+        const k = i - p.curve_start, last = p.curve.length - 1;
+        if (k < 0 || k > last || last < 0) return 0;
+        const j = Math.min(Math.floor(k), last - 1);
+        return j < 0 ? p.curve[0] : p.curve[j] + (p.curve[j + 1] - p.curve[j]) * (k - j);
+      };
+      model = (i) => peaks.reduce((sum, p) => sum + curveAt(p, i), 0);
 
       // fitted peaks, as fills on the baseline
       const ordered = peaks.slice().sort((a, b) => (a.main ? 1 : 0) - (b.main ? 1 : 0));
       for (const p of ordered) {
-        const a = Math.max(i0, p.centre_point - 4.5 * p.sigma_points), b = Math.min(i1, p.centre_point + 4.5 * p.sigma_points);
+        const a = Math.max(i0, p.curve_start), b = Math.min(i1, p.curve_start + p.curve.length - 1);
         if (b <= a) continue;
-        const steps = Math.max(24, Math.ceil((b - a) * 3));
         let upper = "", lower = "";
-        for (let k = 0; k <= steps; k++) {
-          const i = a + (b - a) * k / steps;
-          upper += (k ? "L" : "M") + X(i).toFixed(2) + " " + Y(baseline(i) + gauss(p, i)).toFixed(2);
+        for (let i = a; i <= b; i++) {
+          upper += (i === a ? "M" : "L") + X(i).toFixed(2) + " " + Y(baseline(i) + curveAt(p, i)).toFixed(2);
           lower = "L" + X(i).toFixed(2) + " " + Y(baseline(i)).toFixed(2) + lower;
         }
         const color = p.main ? COLOR.main : COLOR.other;
@@ -545,20 +654,16 @@
       }
 
       // baseline
-      layer.append(svgEl("line", { x1: X(i0), y1: Y(baseline(i0)), x2: X(pl), y2: Y(bl), stroke: COLOR.base, "stroke-width": 1.5 }));
-      layer.append(svgEl("line", { x1: X(pl), y1: Y(bl), x2: X(pr), y2: Y(br), stroke: COLOR.base, "stroke-width": 1.5 }));
-      layer.append(svgEl("line", { x1: X(pr), y1: Y(br), x2: X(i1), y2: Y(baseline(i1)), stroke: COLOR.base, "stroke-width": 1.5 }));
+      const corners = [i0, clamp(pl, i0, i1), clamp(pr, i0, i1), i1];
+      layer.append(svgEl("polyline", { points: corners.map((i) => X(i).toFixed(2) + "," + Y(baseline(i)).toFixed(2)).join(" "),
+        fill: "none", stroke: COLOR.base, "stroke-width": 1.5 }));
     }
 
     if (fitted) {
       // sum of the fitted peaks
       const a = Math.max(i0, result.window_points[0]), b = Math.min(i1, result.window_points[1]);
-      const steps = Math.max(2, Math.ceil((b - a) * 3));
       let path = "";
-      for (let k = 0; k <= steps; k++) {
-        const i = a + (b - a) * k / steps;
-        path += (k ? "L" : "M") + X(i).toFixed(2) + " " + Y(baseline(i) + model(i)).toFixed(2);
-      }
+      for (let i = a; i <= b; i++) path += (i === a ? "M" : "L") + X(i).toFixed(2) + " " + Y(baseline(i) + model(i)).toFixed(2);
       layer.append(svgEl("path", { d: path, fill: "none", stroke: COLOR.fit, "stroke-width": 3, "stroke-linejoin": "round" }));
     }
 
@@ -684,6 +789,7 @@
 
     const anchor = (which) => {
       const start = result.baseline_points[which];
+      if (start < scale.i0 || start > scale.i1) return;     // outside this view: shown in "Whole trace"
       const group = svgEl("g", { class: "handle handle-anchor" });
       const circle = svgEl("circle", { r: 6, fill: "#ffffff", stroke: COLOR.base, "stroke-width": 2.5 });
       const hit = svgEl("circle", { r: 14, fill: "transparent" });
@@ -745,6 +851,12 @@
         flags.append(el("p", { class: "flag flag-info" }, el("span", { class: "chip-symbol", "aria-hidden": "true", text: "?" }),
           "RNA type: " + result.type_reason + ". Set the type in the table if the guess is wrong."));
       }
+      const group = replicateOf(file, trace.column);
+      if (group) {
+        flags.append(el("p", { class: "flag " + (group.note ? "" : "flag-info") }, el("span", { class: "chip-symbol", "aria-hidden": "true", text: group.note ? "!" : "=" }),
+          (group.note ? "Check: the " : "The ") + group.n + " wells named \u201c" + group.name + "\u201d (" + group.wells + ") " +
+          (group.samePeak ? "read " + fmtPercent(group.mean) + " % on average (SD " + fmtPercent(group.sd) + ", range " + fmtPercent(group.range) + " points)." : "have different main peaks.")));
+      }
     } else {
       $("detail-sub").textContent = result ? result.message : "";
     }
@@ -795,6 +907,7 @@
     $("drop-zone").classList.toggle("compact", any);
     document.querySelector(".cge-drop-title").textContent = any ? "Drop more files here" : "Drop ProSize electropherogram files here";
     renderTable();
+    renderReplicates();
     renderDetail();
   }
 
@@ -819,15 +932,19 @@
     const header = ["file", "well", "sample", "rna_type", "rna_type_from", "main_peak_nt", "integrity_percent", "other_peaks_percent",
       "not_fitted_percent", "main_peak_height_rfu", "main_peak_fwhm_nt", "number_of_peaks", "peaks_nt_and_percent",
       "window_from_nt", "window_to_nt", "baseline_left_nt", "baseline_right_nt", "baseline_left_rfu", "baseline_right_rfu",
-      "fit_r2", "status", "notes", "changed_by_user", "tool_version", "settings"];
+      "fit_r2", "baseline_check_percent", "status", "notes", "replicate_wells", "replicate_mean_percent", "replicate_sd_percent",
+      "method", "changed_by_user", "tool_version", "settings"];
     const lines = [header.join(",")];
     const round = (v, digits) => (v === null || v === undefined ? "" : Number(v).toFixed(digits));
     const settings = JSON.stringify(state.settings);
+    const method = changedSettings().length ? "custom settings" : "standard";
+    const groups = replicateGroups();
     for (const file of state.files) {
       for (const trace of file.traces) {
         const r = file.results.get(trace.column) || {};
         const o = overrideOf(file.id, trace.column);
         const fitted = isFitted(r);
+        const group = groups.find((g) => g.file === file && g.members.some((m) => m.trace.column === trace.column));
         const from = !fitted ? "" : (o && o.rna_type) ? "set for this sample" : state.settings.rna_type !== "auto" ? "set for all samples" : "guessed";
         lines.push([
           file.name, trace.well, trace.sample, fitted ? r.rna_type : "", from,
@@ -839,10 +956,11 @@
           fitted ? round(r.window_nt[0], 0) : "", fitted ? round(r.window_nt[1], 0) : "",
           fitted ? round(r.baseline_nt[0], 0) : "", fitted ? round(r.baseline_nt[1], 0) : "",
           fitted ? round(r.baseline_rfu[0], 2) : "", fitted ? round(r.baseline_rfu[1], 2) : "",
-          fitted ? round(r.fit_r2, 3) : "",
+          fitted ? round(r.fit_r2, 3) : "", fitted ? round(r.baseline_doubt_percent, 1) : "",
           (STATUS[r.status] || STATUS.skipped).label,
           fitted ? r.flags.join("; ") : (r.message || ""),
-          o ? Object.keys(o).join("; ") : "",
+          group ? group.wells : "", group && group.samePeak ? round(group.mean, 2) : "", group && group.samePeak ? round(group.sd, 2) : "",
+          fitted ? method : "", o ? Object.keys(o).join("; ") : "",
           state.info.version, settings,
         ].map(csvCell).join(","));
       }
@@ -859,6 +977,7 @@
       s.fit_neighbours ? "other peaks and shoulders fitted" : "main peak fitted only",
       "peaks from " + s.peak_prominence + " % of the main peak",
       "width fitted above " + s.fit_level + " % of the peak height",
+      s.peak_tail ? "peaks with the tail of a single RNA species" : "Gaussian peaks without a tail",
       "areas over " + (s.area_axis === "size" ? "size (nt)" : "migration time"),
       s.min_size_nt ? "sizes below " + s.min_size_nt + " nt ignored" : null,
       "no peak below " + s.min_peak_rfu + " RFU",
@@ -906,7 +1025,7 @@
     report.textContent = "";
     report.append(el("h1", { text: "RNA integrity from CGE electropherograms" }));
     report.append(el("p", { class: "muted", text: "rnamint.com/cge · version " + state.info.version + " · " + stamp().replace("h", ":") }));
-    report.append(el("p", { class: "muted", text: "Settings: " + settingsSummary() }));
+    report.append(el("p", { class: "muted", text: (changedSettings().length ? "Custom settings (not the standard method): " : "Standard method. Settings: ") + settingsSummary() }));
     const table = el("table", { class: "cge-table" }, el("thead", {}, el("tr", {},
       ...["File", "Well", "Sample", "RNA type", "Main peak (nt)", "Integrity (%)", "Status", "Notes"].map((h) => el("th", { text: h })))));
     const body = el("tbody");
@@ -930,6 +1049,11 @@
         svg.removeAttribute("height");
         plots.append(el("figure", {}, svg));
       }
+    }
+    const groups = replicateGroups();
+    if (groups.length) {
+      report.append(el("h2", { text: "Wells with the same sample name" }));
+      report.append(replicateTable(groups, true));
     }
     report.append(plots);
     window.print();
@@ -956,7 +1080,7 @@
     window.addEventListener("drop", (event) => handleFiles(event.dataTransfer && event.dataTransfer.files));
 
     $("type-all").addEventListener("change", settingsChanged);
-    for (const id of ["set-window-lower", "set-window-upper", "set-neighbours", "set-prominence", "set-fit-level", "set-area-axis", "set-min-size", "set-min-peak"]) {
+    for (const id of ["set-window-lower", "set-window-upper", "set-neighbours", "set-prominence", "set-fit-level", "set-peak-shape", "set-area-axis", "set-min-size", "set-min-peak"]) {
       $(id).addEventListener("change", settingsChanged);
     }
     $("settings-panel").addEventListener("submit", (event) => event.preventDefault());
@@ -965,14 +1089,7 @@
       panel.hidden = !panel.hidden;
       $("settings-button").setAttribute("aria-expanded", String(!panel.hidden));
     });
-    $("settings-reset").addEventListener("click", () => {
-      const type = state.settings.rna_type;
-      state.settings = defaultSettings();
-      state.settings.rna_type = type;
-      writeSettingsToForm();
-      saveSettings();
-      reanalyseAll();
-    });
+    $("settings-reset").addEventListener("click", resetSettings);
 
     for (const button of document.querySelectorAll("[data-view]")) {
       button.addEventListener("click", () => { state.view = button.dataset.view; renderDetail(); });
