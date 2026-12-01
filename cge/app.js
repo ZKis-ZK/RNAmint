@@ -6,9 +6,9 @@
 
 (() => {
   const PYODIDE_URL = "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/";
-  const ASSETS = "0.2.2";      // added to the addresses of worker.js and cge_core.py, so that a browser never mixes versions
+  const ASSETS = "0.2.3";      // added to the addresses of worker.js and cge_core.py, so that a browser never mixes versions
   const SETTINGS_KEY = "cge-settings-v2";   // a new key with each new standard method: saved settings start from the standard again
-  const DOWNLOADS_KEY = "cge-downloads-v2";   // file formats and picture resolution of the downloads
+  const DOWNLOADS_KEY = "cge-downloads-v3";   // file formats and picture resolution of the downloads
   const REPLICATE_LIMIT = 5;                  // wells with the same name that differ by more than this many points are marked
   const SVG_NS = "http://www.w3.org/2000/svg";
   const FONT = "'Plus Jakarta Sans', Arial, Helvetica, sans-serif";
@@ -20,7 +20,7 @@
   const PEAK_COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"];
   const PEAK_NAMES = ["Main peak", "Full-length RNA", "Circular RNA", "Linear precursor", "Nicked RNA", "Fragment", "Shoulder", "Aggregate"];
   const RESULT_FORMATS = { xlsx: "Excel (.xlsx)", csv: "CSV (.csv)" };
-  const IMAGE_FORMATS = { jpeg: "JPEG (.jpg)", png: "PNG (.png)", tiff: "TIFF (.tiff)" };
+  const IMAGE_FORMATS = { png: "PNG (.png)", jpeg: "JPEG (.jpg)", tiff: "TIFF (.tiff)" };
   const IMAGE_DPI = [100, 200, 300, 400, 500, 600, 800, 1000, 1200];
   const PLOT_UNITS_PER_INCH = 150;            // the plot is drawn 1000 units wide: the picture is 169 mm wide at every resolution
 
@@ -32,7 +32,7 @@
     labels: {},          // fileId -> column -> names the user gave to peaks: [{ size, label }]
     tables: [],          // ProSize peak tables that wait for their electropherogram file
     show: { signal: true, fit: true, prosize: true },     // what the plot shows
-    downloads: { results: "xlsx", image: "jpeg", dpi: 200 },  // file formats and picture resolution of the downloads
+    downloads: { results: "xlsx", image: "png", dpi: 200 },   // file formats and picture resolution of the downloads
     selected: null,      // { fileId, column }
     settings: {},        // settings sent to the analysis
     view: "window",
@@ -1488,7 +1488,7 @@
     return new Blob([bytes.subarray(0, 2), header, bytes.subarray(2)], { type: "image/jpeg" });
   }
 
-  /* The plot as it is shown, with its title and legend, as a JPEG, PNG or TIFF picture. The picture is 169 mm wide at
+  /* The plot as it is shown, with its title and legend, as a PNG, JPEG or TIFF picture. The picture is 169 mm wide at
      every resolution: the resolution sets the number of pixels (1333 across at 200 dpi, 8000 at 1200 dpi) and is written
      into the file. */
   function downloadPlot() {

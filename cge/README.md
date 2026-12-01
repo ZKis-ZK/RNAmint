@@ -22,7 +22,7 @@ fit is drawn over the measured trace, so the user can check it and correct it.
   the others follow in order of size). The user can type a name for each peak. Names and colours are the same
   in the plot, its legend, the peak table and the downloads. A name does not change the analysis.
 - **Downloads.** Results as an Excel file (sheets: Results, Peaks, ProSize peaks, Same sample name, Method) or
-  as CSV; the plot as JPEG, PNG or TIFF, with title and legend, at 100 to 1200 dpi (JPEG at 200 dpi unless
+  as CSV; the plot as PNG, JPEG or TIFF, with title and legend, at 100 to 1200 dpi (PNG at 200 dpi unless
   changed). The picture is 169 mm wide at every resolution, so the resolution sets the number of pixels (1,333
   across at 200 dpi, 8,000 at 1200 dpi), and it is written into the file. The formats and the resolution are
   chosen in Settings and remembered in the browser. The Excel and TIFF files (LZW-compressed) are written by
@@ -163,7 +163,7 @@ To open the page locally, start a web server in the repository root (`python3 -m
 
 The version number is `VERSION` in `cge_core.py`. The first two numbers name the method (0.2); the third number
 changes when only the page changes (0.2.1: what the plot shows, ProSize peaks, peak names and colours, Excel
-and TIFF downloads; 0.2.2: picture resolution of the plot download, JPEG at 200 dpi as the standard picture,
-compressed TIFF). It is shown on the page and written to every exported table.
+and TIFF downloads; 0.2.2: picture resolution of the plot download, compressed TIFF; 0.2.3: PNG at 200 dpi as the
+standard picture). It is shown on the page and written to every exported table.
 Pyodide is pinned to one release in `app.js` (`PYODIDE_URL`). A change of the method changes the results, so
 it gets a new version number, and samples that are to be compared should be analysed with the same version.
