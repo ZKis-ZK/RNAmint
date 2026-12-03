@@ -152,6 +152,7 @@
   font-size: 0.9rem;
   font-weight: 500;
 }
+.cge-page select:disabled { opacity: 0.5; cursor: default; }
 
 .cge-page select:focus-visible, .cge-page input:focus-visible, .cge-button:focus-visible, .link-button:focus-visible,
 .segmented button:focus-visible, .sample-row:focus-visible {

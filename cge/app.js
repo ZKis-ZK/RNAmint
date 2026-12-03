@@ -6,12 +6,13 @@
 
 (() => {
   const PYODIDE_URL = "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/";
-  const ASSETS = "0.2.3";      // added to the addresses of worker.js and cge_core.py, so that a browser never mixes versions
+  const ASSETS = "0.2.4";      // added to the addresses of worker.js and cge_core.py, so that a browser never mixes versions
   const SETTINGS_KEY = "cge-settings-v2";   // a new key with each new standard method: saved settings start from the standard again
   const DOWNLOADS_KEY = "cge-downloads-v3";   // file formats and picture resolution of the downloads
   const REPLICATE_LIMIT = 5;                  // wells with the same name that differ by more than this many points are marked
   const SVG_NS = "http://www.w3.org/2000/svg";
   const FONT = "'Plus Jakarta Sans', Arial, Helvetica, sans-serif";
+  const PICTURE_FONT = "Arial, Helvetica, sans-serif";   // downloaded pictures do not depend on the font of the page
   const COLOR = {
     trace: "#29333f", fit: "#5b6b7a", base: "#7c8b98", prosize: "#29333f",
     band: "#e9f4f2", bandEdge: "#4a8880", grid: "#e7ecef", axis: "#b8c4cc", text: "#4a5a68", ink: "#29333f",
@@ -20,7 +21,7 @@
   const PEAK_COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"];
   const PEAK_NAMES = ["Main peak", "Full-length RNA", "Circular RNA", "Linear precursor", "Nicked RNA", "Fragment", "Shoulder", "Aggregate"];
   const RESULT_FORMATS = { xlsx: "Excel (.xlsx)", csv: "CSV (.csv)" };
-  const IMAGE_FORMATS = { png: "PNG (.png)", jpeg: "JPEG (.jpg)", tiff: "TIFF (.tiff)" };
+  const IMAGE_FORMATS = { png: "PNG (.png)", jpeg: "JPEG (.jpg)", tiff: "TIFF (.tiff)", svg: "SVG (.svg)" };
   const IMAGE_DPI = [100, 200, 300, 400, 500, 600, 800, 1000, 1200];
   const PLOT_UNITS_PER_INCH = 150;            // the plot is drawn 1000 units wide: the picture is 169 mm wide at every resolution
 
@@ -848,8 +849,11 @@
       if (boxes.some((b) => Math.abs(b.px - px) < b.half + half && Math.abs(b.py - py) < 14)) continue;
       boxes.push({ px, py, half });
       const anchor = px + half > margin.left + plotW ? "end" : px - half < margin.left ? "start" : "middle";
-      svg.append(svgEl("text", { x: px, y: py, "text-anchor": anchor, "font-size": 11, "font-weight": label.bold ? 700 : 500,
-        fill: COLOR.ink, stroke: "#ffffff", "stroke-width": 3, "stroke-linejoin": "round", "paint-order": "stroke" }, label.text));
+      // The white outline is a text of its own under the label: not every program that opens an SVG file
+      // understands "paint-order".
+      const place = { x: px, y: py, "text-anchor": anchor, "font-size": 11, "font-weight": label.bold ? 700 : 500 };
+      svg.append(svgEl("text", { ...place, fill: "#ffffff", stroke: "#ffffff", "stroke-width": 3, "stroke-linejoin": "round", "aria-hidden": "true" }, label.text));
+      svg.append(svgEl("text", { ...place, fill: COLOR.ink }, label.text));
     }
 
     svg.append(svgEl("rect", { x: margin.left, y: margin.top, width: plotW, height: plotH, fill: "none", stroke: COLOR.axis, "stroke-width": 1 }));
@@ -1488,20 +1492,29 @@
     return new Blob([bytes.subarray(0, 2), header, bytes.subarray(2)], { type: "image/jpeg" });
   }
 
-  /* The plot as it is shown, with its title and legend, as a PNG, JPEG or TIFF picture. The picture is 169 mm wide at
-     every resolution: the resolution sets the number of pixels (1333 across at 200 dpi, 8000 at 1200 dpi) and is written
-     into the file. */
+  /* The plot as it is shown, with its title and legend, as a PNG, JPEG or TIFF picture or as an SVG drawing. The picture
+     is 169 mm wide at every resolution: the resolution sets the number of pixels (1333 across at 200 dpi, 8000 at
+     1200 dpi) and is written into the file. An SVG file has no pixels; it carries the same size in millimetres. */
   function downloadPlot() {
     const now = current();
     if (!now) return;
     const { image: format, dpi } = state.downloads;
+    const name = ((now.trace.well ? now.trace.well + " " : "") + (now.trace.sample || now.trace.column)).replace(/[^\w .()+-]+/g, "_");
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("xmlns", SVG_NS);
+    drawPlot(svg, now.file, now.trace, now.result, { width: 1000, height: 480, view: state.view, zoom: state.zoom, title: plotTitle(now.trace, now.result), legend: true });
+    svg.setAttribute("font-family", PICTURE_FONT);
+    if (format === "svg") {
+      const mm = (units) => (units / PLOT_UNITS_PER_INCH * 25.4).toFixed(2) + "mm";
+      svg.setAttribute("width", mm(1000));
+      svg.setAttribute("height", mm(svg.viewBox.baseVal.height));
+      download(name + ".svg", new Blob(['<?xml version="1.0" encoding="UTF-8"?>\n', new XMLSerializer().serializeToString(svg), "\n"], { type: "image/svg+xml" }));
+      return;
+    }
     const button = $("png-button");
     const finish = (problem) => { button.disabled = false; showDownloads(); if (problem) showMessage(problem); };
     button.disabled = true;
     button.textContent = "Making the picture…";
-    const svg = document.createElementNS(SVG_NS, "svg");
-    svg.setAttribute("xmlns", SVG_NS);
-    drawPlot(svg, now.file, now.trace, now.result, { width: 1000, height: 480, view: state.view, zoom: state.zoom, title: plotTitle(now.trace, now.result), legend: true });
     const scale = dpi / PLOT_UNITS_PER_INCH;
     const width = Math.round(1000 * scale), height = Math.round(svg.viewBox.baseVal.height * scale);
     svg.setAttribute("width", width);
@@ -1519,7 +1532,6 @@
         // the pixels are read once; a canvas that is too large for the browser stays empty (not opaque)
         const pixels = format === "tiff" ? context.getImageData(0, 0, width, height) : context.getImageData(width - 1, height - 1, 1, 1);
         if (pixels.data[pixels.data.length - 1] !== 255) throw new Error("the canvas is too large for this browser");
-        const name = ((now.trace.well ? now.trace.well + " " : "") + (now.trace.sample || now.trace.column)).replace(/[^\w .()+-]+/g, "_");
         if (format === "tiff") download(name + ".tiff", makeTiff(pixels, dpi));
         else {
           const made = await new Promise((resolve) => canvas.toBlob(resolve, format === "jpeg" ? "image/jpeg" : "image/png", 0.95));
@@ -1554,8 +1566,9 @@
     $("set-results-format").value = state.downloads.results;
     $("set-image-format").value = state.downloads.image;
     $("set-image-dpi").value = String(state.downloads.dpi);
+    $("set-image-dpi").disabled = state.downloads.image === "svg";        // a drawing has no pixels
     $("csv-button").textContent = "Download results (." + state.downloads.results + ")";
-    $("png-button").textContent = "Download plot (." + (state.downloads.image === "jpeg" ? "jpg" : state.downloads.image) + ", " + state.downloads.dpi + " dpi)";
+    $("png-button").textContent = "Download plot (." + (state.downloads.image === "jpeg" ? "jpg" : state.downloads.image) + (state.downloads.image === "svg" ? "" : ", " + state.downloads.dpi + " dpi") + ")";
   }
 
   function downloadsChanged() {

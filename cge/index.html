@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/styles.css">
-  <link rel="stylesheet" href="cge.css?v=0.2.3">
+  <link rel="stylesheet" href="cge.css?v=0.2.4">
   <link rel="canonical" href="https://rnamint.com/cge/">
 </head>
 <body class="cge-page">
@@ -125,10 +125,11 @@
               <option value="png">PNG (.png)</option>
               <option value="jpeg">JPEG (.jpg)</option>
               <option value="tiff">TIFF (.tiff)</option>
+              <option value="svg">SVG (.svg)</option>
             </select></label>
           <label class="field"><span>Picture resolution</span>
             <select id="set-image-dpi"></select></label>
-          <p class="hint">The picture is 169 mm wide at every resolution; a higher resolution gives more pixels and a larger file. These choices do not change the analysis.</p>
+          <p class="hint">The picture is 169 mm wide at every resolution; a higher resolution gives more pixels and a larger file. An SVG file is a drawing without pixels: it stays sharp at any size and can be edited, so the resolution does not apply to it. These choices do not change the analysis.</p>
         </fieldset>
         <div class="cge-settings-foot">
           <button type="button" class="cge-button quiet" id="settings-reset">Back to the standard method</button>
@@ -269,6 +270,7 @@
         <p>The analysis runs in your browser with <a href="https://pyodide.org/" rel="noopener">Pyodide</a>. The page downloads the analysis software and nothing else. It sends no data.</p>
         <p>This is a beta version. Check the fits in the plots before you use the numbers.</p>
         <p id="about-version"></p>
+        <p><strong>Version 0.2.4</strong> added SVG as a format of the plot download: a drawing that stays sharp at any size and can be edited in drawing software. The method and the results are those of 0.2.0.</p>
         <p><strong>Version 0.2.3</strong> made PNG at 200 dpi the standard plot picture (JPEG in 0.2.2); the picture format and resolution can be changed in Settings. The method and the results are those of 0.2.0.</p>
         <p><strong>Version 0.2.2</strong> added the picture resolution of the plot download, from 100 to 1200 dpi for PNG, JPEG and TIFF; the resolution is written into the file. TIFF pictures are now compressed without loss (LZW). The method and the results are those of 0.2.0.</p>
         <p><strong>Version 0.2.1</strong> added the choice of what the plot shows, the ProSize peaks, names and colours for peaks, and downloads as Excel, TIFF and JPEG files. The method and the results are those of 0.2.0.</p>
@@ -292,6 +294,6 @@
     </div>
   </footer>
 
-  <script src="app.js?v=0.2.3"></script>
+  <script src="app.js?v=0.2.4"></script>
 </body>
 </html>
