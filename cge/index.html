@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/styles.css">
-  <link rel="stylesheet" href="cge.css?v=0.2.4">
+  <link rel="stylesheet" href="cge.css?v=0.3.0">
   <link rel="canonical" href="https://rnamint.com/cge/">
 </head>
 <body class="cge-page">
@@ -215,6 +215,7 @@
               <thead><tr><th scope="col" class="num">Size (nt)</th><th scope="col" class="num">Limits (nt)</th><th scope="col" class="num">Height (RFU)</th><th scope="col" class="num">Share of its peaks (%)</th></tr></thead>
               <tbody id="prosize-rows"></tbody>
             </table>
+            <p id="prosize-summary" class="prosize-summary"></p>
             <p class="hint">From the ProSize peak table. The share is the relative concentration among the peaks that ProSize marked, so signal between the peaks is not counted.</p>
           </div>
         </div>
@@ -231,7 +232,10 @@
           <li><strong>Main peak.</strong> The tallest peak after the lower marker. You can pick another peak.</li>
           <li><strong>Window.</strong> From the end of the lower marker (100 nt at the latest) to 1.175 × the main-peak size (3 × for circRNA, so that the neighbouring peaks are included).</li>
           <li><strong>Baseline.</strong> The straight line that lies under the trace and touches it at two points, placed so that it leaves the smallest area in the window.
-            No part of the trace is below it. The result does not change if the whole trace is shifted up or down or is tilted.
+            The result does not change if the whole trace is shifted up or down or is tilted.
+            The line is then raised by 2.8 RFU. The background of the instrument is not flat: in blank wells it ripples slowly by a few RFU, and a line that touches it from below
+            runs under its middle. Raised by 2.8 RFU, the line leaves no area in a blank well on average (measured on 323 blank wells of 119 plates).
+            Without this step the background counts as fragments, and a weak sample reads lower than a strong one. Where ProSize has set the signal to zero, nothing is raised.
             If you move a baseline point, the baseline is the straight line between the two points and is level outside them.</li>
           <li><strong>Peak fitting.</strong> Each peak is fitted with a peak shape that keeps the measured height of the peak:
             a Gaussian centred on the top, with the height of the top, and with the width of each side taken from the upper part of that side.
@@ -245,6 +249,12 @@
         <p><strong>ProSize peaks.</strong> If you add the ProSize "Peak Table" file of a run, the peaks that ProSize found can be shown on the plot.
           The peak table gives the limits of each peak. The shaded area is the signal between the two limits, above a line that joins the trace at the limits.
           ProSize's own baseline is not in its export, so its area can differ a little from this picture.</p>
+        <p><strong>Why the result is lower than from ProSize's peak table.</strong> ProSize counts the peaks that it marks, each above its own line from valley to valley.
+          Signal between the peaks, such as a smear of fragments, is not counted. This tool counts all signal in the window, and only the part of the main peak that has the shape of a single RNA species counts as intact.
+          On 38 traces of a 930-nt mRNA this tool read 81 % on average. The ProSize peak tables gave 92 % when all peaks except the shorter ones were counted as intact.
+          If you add the peak table, the page shows ProSize's three shares (main peak, shorter peaks, longer peaks) under its list of peaks and in the downloaded results.</p>
+        <p><strong>How well repeats agree.</strong> Two wells filled from the same tube differed by 2.7 points on average, and by 8 points at most (19 pairs of a 930-nt mRNA).
+          Smaller differences between two samples are within the spread of the measurement.</p>
         <p>A sample with one clean peak and no fragments reads close to 100 %. On the RNA ladder, the fitted peak holds 98 % of the measured area of a peak (typical range 90 to 101 %).</p>
         <p>The RNA type is guessed from the sample name first ("circ", "sa", "mRNA"), then from the size of the main peak (7,000 nt or more: saRNA).
           A second peak next to the main peak is marked "check", as possible circRNA. Check the guess and correct it in the table.</p>
@@ -253,7 +263,9 @@
         <summary>What "Check" means</summary>
         <p>The same checks are made on every sample. A sample is marked "Check" if one of them fails. The number is still shown, so that you can decide.</p>
         <ul>
-          <li><strong>Low signal.</strong> The main peak is lower than 100 RFU.</li>
+          <li><strong>Low signal.</strong> The background differs from well to well by about 2 RFU. A sample is marked if this can move its integrity by more than 5 points.
+            This depends on the height of the main peak and on the width of the window: an mRNA of 1,000 nt is marked below about 1,000 RFU, an saRNA of 9,500 nt below about 1,700 RFU.
+            The downloaded results give this number for every sample (background ± points). Load more RNA if you can.</li>
           <li><strong>Detector overloaded.</strong> The main peak reaches 60,000 RFU or more. The top of the peak is cut off, so the integrity reads too low. Dilute the sample and run it again.</li>
           <li><strong>Baseline not straight.</strong> The baseline is drawn a second way (touching the trace on both sides of the main peak). If the total area changes by more than 10 %, the trace has a curved or stepped baseline and the result depends on where the line is drawn.</li>
           <li><strong>Fit does not follow the peak.</strong> The fitted peaks describe the top of the main peak poorly (R² below 0.90), for example a split peak.</li>
@@ -270,6 +282,9 @@
         <p>The analysis runs in your browser with <a href="https://pyodide.org/" rel="noopener">Pyodide</a>. The page downloads the analysis software and nothing else. It sends no data.</p>
         <p>This is a beta version. Check the fits in the plots before you use the numbers.</p>
         <p id="about-version"></p>
+        <p><strong>Version 0.3.0</strong> changed the method, so its results differ from 0.2: the baseline is raised by 2.8 RFU to the middle of the background of the instrument, as measured on blank wells.
+          Samples with a main peak above 5,000 RFU change by 0.3 points (median of 2,800 traces). Weaker samples read higher: by about 2 points near 2,000 RFU, 3 points near 1,000 RFU and 6 points near 500 RFU. The low-signal check now uses the effect of the background on the result.
+          The page also shows ProSize's peak table as three shares. Analyse samples that are to be compared with the same version.</p>
         <p><strong>Version 0.2.4</strong> added SVG as a format of the plot download: a drawing that stays sharp at any size and can be edited in drawing software. The method and the results are those of 0.2.0.</p>
         <p><strong>Version 0.2.3</strong> made PNG at 200 dpi the standard plot picture (JPEG in 0.2.2); the picture format and resolution can be changed in Settings. The method and the results are those of 0.2.0.</p>
         <p><strong>Version 0.2.2</strong> added the picture resolution of the plot download, from 100 to 1200 dpi for PNG, JPEG and TIFF; the resolution is written into the file. TIFF pictures are now compressed without loss (LZW). The method and the results are those of 0.2.0.</p>
@@ -294,6 +309,6 @@
     </div>
   </footer>
 
-  <script src="app.js?v=0.2.4"></script>
+  <script src="app.js?v=0.3.0"></script>
 </body>
 </html>

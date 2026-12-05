@@ -17,9 +17,11 @@ Method, for each trace:
   3. The main peak is the tallest peak after the lower marker (or the peak the
      user picked). Its size is P.
   4. The analysis window runs from window_lower x P to window_upper x P.
-  5. The baseline is the straight line that touches the trace from below on
-     both sides of the main peak. No part of the trace lies below it, and it
-     does not change if the whole trace is offset or tilted.
+  5. The baseline is the straight line that touches the trace from below. It
+     does not change if the whole trace is offset or tilted. It is then raised
+     by BACKGROUND_RIPPLE (2.8 RFU), to the middle of the slow ripple that the
+     background of the instrument shows in blank wells, so that the background
+     of a weak sample does not count as RNA.
   6. Each peak in the window is fitted with a peak shape that keeps the
      measured height of the peak: a Gaussian centred on the apex, with the apex
      height and a width taken from the top part of the peak, plus the small
@@ -42,7 +44,7 @@ import re
 
 import numpy as np
 
-VERSION = "0.2.4"      # third number: page features only; the method and the results are those of 0.2.0
+VERSION = "0.3.0"      # first two numbers: the method; third number: page features only
 
 RNA_TYPES = ("mRNA", "saRNA", "circRNA")
 
@@ -68,7 +70,6 @@ DEFAULT_SETTINGS = {
     "min_peak_rfu": 30.0,        # traces whose tallest peak is lower than this have no peak
     "skip_names": ["ladder"],    # traces with one of these words in the name are not analysed
     "flag_fit_r2": 0.90,         # flag if the Gaussian follows the main peak (centre +/- 2 sigma) worse than this
-    "flag_low_signal_rfu": 100.0,  # flag if the main peak is lower than this
 }
 
 # Fixed parts of the method. They are the same for every sample and are not settings.
@@ -78,6 +79,11 @@ BASELINE_SMOOTH = 11     # data points averaged before the baseline is placed
 BASELINE_REACH = 2.0     # the baseline may touch the trace up to this multiple of the size at the window end
 BASELINE_MIN_POINTS = 15 # shortest stretch on one side of the main peak that can hold the baseline
 BASELINE_NOISE_LIFT = 0.65  # a line that touches a noisy trace from below runs this multiple of the noise too low
+# The background of the instrument is not flat: in blank wells it ripples slowly by a few RFU, and a line that
+# touches it from below runs under its middle. Measured on 323 blank wells of 119 plates (ProSize exports):
+BACKGROUND_RIPPLE = 2.8  # RFU that the baseline is raised by, so that a blank well has no area left on average
+BACKGROUND_SPREAD = 2.0  # RFU by which single blank wells differ from that value (about the 10th to 90th percentile)
+CLIPPED_RFU = 0.005      # ProSize writes two decimals: a signal below this is one that ProSize has set to zero
 FLANK_RATIO = 1.3        # the wider flank of a peak counts up to this multiple of the narrower one
 SHOULDER_FRACTION = 0.10 # a shoulder is fitted if it is taller than this share of the main peak
 MAX_WIDTH_RATIO = 3.0    # humps wider than this multiple of the main-peak width are smear, not peaks
@@ -93,6 +99,7 @@ OVERLOAD_RFU = 60000.0   # the detector stops near 63,500 RFU
 CHECK_BASELINE_DOUBT = 10.0  # flag if the two ways of drawing the baseline differ by more than this % of the total area
 CHECK_MAIN_SHARE = 50.0      # flag if less than this % of the main peak lies inside the window
 CHECK_INTEGRITY_ABOVE = 102.0  # flag if the integrity is above this %; clean peaks read 100 % give or take 2
+CHECK_BACKGROUND = 5.0       # flag if the background of the instrument can move the integrity by more than this many points
 
 
 # ----------------------------------------------------------------------------
@@ -717,8 +724,7 @@ def analyse_trace(size, y, settings=None, override=None, name=""):
             return float(smooth_base[i_main]), 0.0
         a, b = touch
         rise = (float(smooth_base[b]) - float(smooth_base[a])) / (b - a)
-        # the line touches the lowest points of the noise: lift it to the middle of the noise
-        return float(smooth_base[a]) - rise * a + BASELINE_NOISE_LIFT * noise, rise
+        return float(smooth_base[a]) - rise * a, rise
 
     level, slope = line_under(int(round(0.5 * (i_lo + i_hi))))
     baseline = level + slope * u
@@ -749,7 +755,15 @@ def analyse_trace(size, y, settings=None, override=None, name=""):
         b_left, b_right = float(smooth_base[i_left]), float(smooth_base[i_right])
         slope = (b_right - b_left) / (i_right - i_left)
         baseline = b_left + slope * (np.clip(u, i_left, i_right) - i_left)
-    z = y - baseline
+        z = y - baseline
+    else:
+        # The line touches the lowest points of the noise and of the slow ripple
+        # of the background: it is raised to their middle. Where ProSize has set
+        # the signal to exactly zero no background is left, and nothing is raised.
+        lift = math.hypot(BASELINE_NOISE_LIFT * noise, BACKGROUND_RIPPLE)
+        z = y - baseline - np.where(np.abs(y) > CLIPPED_RFU, lift, 0.0)
+        b_left += lift
+        b_right += lift
 
     # peaks in the window
     z3 = moving_average(z, 3)
@@ -867,6 +881,10 @@ def analyse_trace(size, y, settings=None, override=None, name=""):
 
     integrity = 100.0 * main["area"] / total_area if total_area > 0 else None
     assigned = sum(p["area"] for p in peaks)
+    # By how many points the integrity moves if the background of this well
+    # differs from the usual one by BACKGROUND_SPREAD.
+    carrying = float(np.sum(step[window][np.abs(y[window]) > CLIPPED_RFU]))
+    background_points = integrity * BACKGROUND_SPREAD * carrying / total_area if total_area > 0 else None
 
     # quality checks, the same for every trace
     a3 = max(0, int(math.floor(centre - 3.0 * sigma)))
@@ -886,8 +904,12 @@ def analyse_trace(size, y, settings=None, override=None, name=""):
     if float(y[a3:b3 + 1].max()) >= OVERLOAD_RFU:
         flags.append("the main peak overloads the detector (%s RFU or more): dilute the sample and run it again"
                      % format(int(OVERLOAD_RFU), ","))
-    if main["height_rfu"] < cfg["flag_low_signal_rfu"]:
-        flags.append("low signal (main peak %.0f RFU)" % main["height_rfu"])
+    if background_points is None or background_points > 20.0:
+        flags.append("low signal (main peak %.0f RFU): too weak beside the background of the instrument for a reliable value"
+                     % main["height_rfu"])
+    elif background_points > CHECK_BACKGROUND:
+        flags.append("low signal (main peak %.0f RFU): the background of the instrument can move this value by about %.0f points"
+                     % (main["height_rfu"], background_points))
     if fit_r2 is not None and fit_r2 < cfg["flag_fit_r2"]:
         flags.append("the fitted peak does not follow the main peak closely (R2 %.2f)" % fit_r2)
     if main_inside is not None and main_inside < CHECK_MAIN_SHARE:
@@ -912,6 +934,7 @@ def analyse_trace(size, y, settings=None, override=None, name=""):
         "unassigned_percent": 100.0 * (total_area - assigned) / total_area if total_area > 0 else None,
         "fit_r2": fit_r2,
         "baseline_doubt_percent": baseline_doubt,
+        "background_points": background_points,
         "baseline_set_by_user": baseline_set,
         "main_peak_inside_window_percent": main_inside,
         "total_area": total_area,
@@ -1033,17 +1056,25 @@ def demo_axis(n_points=1150):
     return size
 
 
-def demo_trace(size, peaks, smear=None, seed=0, background=4.0, noise=1.5, tail=True):
+DEMO_RIPPLE_POINTS = 25
+DEMO_NOISE = 1.5            # RFU: with this size the ripple of the example data is like that of blank wells
+
+
+def demo_trace(size, peaks, smear=None, seed=0, background=4.0, noise=DEMO_NOISE, tail=True):
     """An artificial trace.
 
     peaks  list of (size_nt, height_rfu, sigma_points)
+    noise  size (standard deviation, RFU) of the slow ripple of the background
     smear  (from_nt, to_nt, height_rfu) of a fragment smear that rises towards to_nt, or None
     tail   peaks have the tail of a single RNA species (False: Gaussian peaks)
     """
     n = len(size)
     u = np.arange(n, dtype=float)
     rng = np.random.default_rng(seed)
-    y = background + rng.normal(0.0, noise, n)
+    # The background of a ProSize export ripples slowly (ProSize smooths the
+    # fast noise away): white noise, averaged over DEMO_RIPPLE_POINTS points.
+    slow = moving_average(rng.normal(0.0, 1.0, n + 2 * DEMO_RIPPLE_POINTS), DEMO_RIPPLE_POINTS)[DEMO_RIPPLE_POINTS:-DEMO_RIPPLE_POINTS]
+    y = background + noise * slow * math.sqrt(DEMO_RIPPLE_POINTS)
     y += gaussian(u, 2500.0, index_of_size(size, 15.0), 3.0)            # lower marker
     for peak_size, height, sigma in peaks:
         centre = index_of_size(size, peak_size)

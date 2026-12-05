@@ -55,13 +55,30 @@ def main():
     r = cc.analyse_trace(size, y)
     check(abs(r["main_height_rfu"] - 5000) < 0.03 * 5000, "the fitted height equals the measured height (%.0f RFU)" % r["main_height_rfu"])
 
-    # the result does not change if the trace is offset and tilted, or scaled
+    # the result does not change if the trace is offset and tilted; a stronger signal changes it
+    # only a little (the background of the instrument is the same, so it counts less)
     y = cc.demo_trace(size, [(1040, 4000, 6.0)], (300, 850, 260), seed=2)
     before = cc.analyse_trace(size, y)["integrity_percent"]
     tilted = cc.analyse_trace(size, y + 150.0 + 0.4 * np.arange(len(y)))["integrity_percent"]
     scaled = cc.analyse_trace(size, 3.0 * y)["integrity_percent"]
     check(abs(tilted - before) < 0.05, "an offset and a tilt of the trace change the result by %.3f points" % abs(tilted - before))
-    check(abs(scaled - before) < 0.05, "a three times stronger signal changes the result by %.3f points" % abs(scaled - before))
+    check(abs(scaled - before) < 1.0, "a three times stronger signal changes the result by %.2f points" % abs(scaled - before))
+
+    # the background of the instrument does not lower the result of a weak sample: a clean peak
+    # reads 100 % whether it is strong or weak (40 artificial wells each)
+    for peak_size, sigma, kind in ((1040, 5.0, "mRNA"), (9500, 7.0, "saRNA")):
+        for height in (600, 1200, 5000):
+            runs = [cc.analyse_trace(size, cc.demo_trace(size, [(peak_size, height, sigma)], None, seed=s), {"rna_type": kind}) for s in range(40)]
+            middle = float(np.median([r["integrity_percent"] for r in runs]))
+            check(abs(middle - 100) < 2.5, "clean %s peak of %d RFU at %d nt reads %.1f %% (middle of 40 wells)" % (kind, height, peak_size, middle))
+    weak = cc.analyse_trace(size, cc.demo_trace(size, [(1040, 600, 5.0)], None, seed=1))
+    strong = cc.analyse_trace(size, cc.demo_trace(size, [(1040, 6000, 5.0)], None, seed=1))
+    check(weak["background_points"] > 5 > 1 > strong["background_points"] and any("low signal" in f for f in weak["flags"]) and strong["status"] == "ok",
+          "the background can move a 600 RFU peak by %.1f points (flagged) and a 6,000 RFU peak by %.1f" % (weak["background_points"], strong["background_points"]))
+    # where ProSize has set the signal to exactly zero, no background is left and none is taken off
+    y = cc.demo_trace(size, [(1040, 1200, 5.0)], None, seed=1, background=0.0, noise=0.0)
+    check(abs(cc.analyse_trace(size, y)["integrity_percent"] - 100) < 1,
+          "a peak on a signal of exactly zero reads %.1f %%" % cc.analyse_trace(size, y)["integrity_percent"])
 
     # the result is stable against noise
     values = [cc.analyse_trace(size, cc.demo_trace(size, [(1040, 4000, 6.0)], (300, 850, 260), seed=s))["integrity_percent"]

@@ -18,6 +18,8 @@ fit is drawn over the measured trace, so the user can check it and correct it.
   each peak; the shaded area is the signal between the limits, above a line that joins the trace at the limits
   (ProSize's own baseline is not in its export). The three layouts of the peak table that occur in the
   Sheffield archive are read (526 of 526 files).
+- **ProSize's peak table in three shares.** With the peak table loaded, the page and the downloaded results give
+  ProSize's main peak, the peaks shorter than it and the peaks longer than it (percent of all its peaks).
 - **Names and colours of peaks.** Each fitted peak has its own colour (the main peak is always the first colour,
   the others follow in order of size). The user can type a name for each peak. Names and colours are the same
   in the plot, its legend, the peak table and the downloads. A name does not change the analysis.
@@ -47,7 +49,7 @@ cdn.jsdelivr.net) and blocks it from sending data to any other address. The page
 | `tests/test_cge_core.py` | Checks of the analysis on artificial traces |
 | `LICENSE` | MIT licence |
 
-## Method (standard method, version 0.2.0)
+## Method (standard method, version 0.3.0)
 
 Every trace is analysed with the same fixed rules. The numbers that define the method are constants at the top
 of `cge_core.py`. A user who changes a setting gets results marked "custom settings" on the page, in the CSV
@@ -64,10 +66,12 @@ For each trace:
 5. **Baseline.** The straight line that lies under the trace (11-point average) and touches it at two points.
    Of all such lines it is the one that leaves the smallest area in the window: the side of a band stretched
    under the trace that passes under the middle of the window. It may touch the trace between the lower marker
-   and twice the size at the window end. No part of the trace is below it, and it stays the same if the whole
-   trace is offset or tilted. It is raised by 0.65 × the noise, because a line that touches a noisy trace from
-   below runs that much too low. If the user moves a baseline point, the baseline is the straight line between
-   the two points and is level outside them.
+   and twice the size at the window end. It stays the same if the whole trace is offset or tilted.
+   The line is then raised to the middle of the background: by 2.8 RFU for the slow ripple that the background
+   of the instrument shows in blank wells, combined with 0.65 × the fast noise of the trace (the two are added
+   as squares; in a ProSize export the fast noise is close to zero, because ProSize smooths it away). Points
+   that ProSize has set to zero carry no background and are not changed. If the user moves a baseline point,
+   the baseline is the straight line between the two points, level outside them, and nothing is raised.
 6. **Peak fitting (deconvolution with the heights kept).** Each peak is fitted with a two-sided Gaussian that
    is centred on the top of the peak and has the measured height of the top. Each side takes its width from
    the part of that flank above 40 % of the height; a flank counts up to 1.3 times the width of the other
@@ -86,7 +90,7 @@ The same checks are made on every trace. A trace that fails one is marked "Check
 
 | Check | Rule |
 |---|---|
-| Low signal | main peak lower than 100 RFU |
+| Low signal | the background differs from well to well by about 2 RFU; flagged if this can move the integrity by more than 5 points (integrity × 2 RFU × the points of the window ÷ the total area). The number is given for every sample in the downloaded results |
 | Detector overloaded | 60,000 RFU or more at the main peak (the detector stops near 63,500 RFU) |
 | Baseline not straight | the baseline is drawn a second way, touching the trace on both sides of the main peak; flagged if the total area changes by more than 10 % |
 | Fit does not follow the peak | R² below 0.90 between the fitted peaks and the trace within ± 2 widths of the main peak |
@@ -118,6 +122,54 @@ The user can set the type for one sample or for all samples.
 - **Robustness.** All 5,569 traces of the 465 size-axis exports in the archive are processed without error
   (3,910 pass the checks, 605 are marked "Check", 583 have no peak, 471 are ladders).
 
+### The background of the instrument (version 0.3.0)
+
+Blank wells are not flat. In 323 blank wells of 119 plates the exported signal ripples slowly by a few RFU.
+A line that touches such a trace from below leaves an area above it: 2.8 RFU per data point on average (median;
+single wells differ by about 2 RFU, and the blank wells of one plate predict each other no better than this
+one value does). Version 0.2 counted this area as RNA, so weak samples read too low. A clean artificial peak
+added to each of these blank traces read:
+
+| Height of the clean peak | 0.2 (mRNA 1,040 nt / saRNA 9,500 nt) | 0.3.0 |
+|---|---|---|
+| 600 RFU | 92.5 / 86.8 % | 100.6 / 97.9 % |
+| 1,200 RFU | 96.2 / 93.0 % | 100.4 / 99.1 % |
+| 2,500 RFU | 98.2 / 96.6 % | 100.2 / 99.6 % |
+| 5,000 RFU | 99.1 / 98.3 % | 100.2 / 99.9 % |
+
+(medians; 100 % is the right answer). The spread between wells stays: at 1,200 RFU the middle 80 % of the blank
+wells give 96 to 102 % for the mRNA and 89 to 102 % for the saRNA. This is what the low-signal check reports.
+
+On the archive (4,514 traces) results change by +0.3 points for main peaks above 5,000 RFU (62 % of the traces),
++1.2 between 2,500 and 5,000 RFU, +1.9 between 1,200 and 2,500 RFU, +3.2 between 600 and 1,200 RFU and +5.7
+between 300 and 600 RFU (medians). 9 % of the traces carry the low-signal mark (5 % with the old rule of 100 RFU).
+
+### Technical replicates and ProSize values (December 2026)
+
+For the 38 mRNA traces of the RNAbox integrated runs (a 930-nt mRNA, 19 samples) the team's records show that
+each pair of wells was filled from the same tube. They are technical replicates, so their differences measure
+the method and the instrument, not the samples.
+
+| | This tool 0.2 | This tool 0.3.0 | ProSize peak tables | Gaussian fit of the manuscript |
+|---|---|---|---|---|
+| Mean integrity | 80.4 % | 81.7 % | 91.9 % | 89.1 % |
+| Difference within a pair, mean / median / largest | 2.7 / 2.4 / 9.4 points | 2.8 / 2.5 / 7.7 points | 2.8 / 2.2 / 8.6 points | 2.0 / 1.4 / 6.5 points |
+| Change of the result with the peak height, within pairs | +2.9 points per e-fold | +1.6 | −1.0 | +1.3 |
+
+- **The ProSize values** are 100 % minus the relative concentration of all peaks shorter than the main peak in
+  the peak table, after peaks that ProSize had missed were added by hand. All 38 values are reproduced from the
+  peak tables to 0.2 points. The page now shows these shares when the peak table is loaded.
+- **Why this tool reads about 10 points lower.** ProSize integrates each marked peak above a line from valley to
+  valley, so signal between the peaks is not counted, and peaks longer than the main peak count as intact RNA.
+  This tool counts all signal in the window (13 to 28 % of it lies outside the fitted peaks in these traces) and
+  counts only the part of the main peak that has the shape of a single RNA species.
+- **The replicates do not agree better than with ProSize.** Part of the difference is in the export: with
+  "baseline valley to valley" switched on, ProSize sets stretches of the trace to zero, at different places in
+  the two wells of a pair. The well with more zeroed points before the main peak reads higher (correlation 0.6
+  within pairs). The tool cannot undo this. Most of the difference between replicates comes from the smear far
+  below the main peak: with the window starting at half the main-peak size the mean difference is 1.7 points.
+- The code of the manuscript's Gaussian fit was not available, so its numbers could not be reproduced.
+
 ### Version 0.2.0 compared with 0.1.0
 
 Changes: the lower marker has a fixed latest end; the baseline is the touching line described above (0.1.0 used
@@ -136,14 +188,18 @@ results jump); peaks have the ladder tail; new quality checks (overload, baselin
 | 38 mRNA traces of the RNAbox integrated runs: mean integrity | 77.5 % | 80.4 % |
 | The same traces, 19 duplicate pairs: difference within a pair, mean / median | 2.4 / 2.4 points | 2.7 / 2.4 points |
 
-The duplicate pairs of the integrated runs do not agree better with 0.2.0. Their differences come from the
-traces themselves (different loading and different amounts of fragments), not from the fitting.
+The duplicate pairs of the integrated runs do not agree better with 0.2.0. See "Technical replicates and
+ProSize values" above for what was learnt about them later.
 
 ### Known limits
 
 - Fragments that run under the main peak count as main peak, because the measured height is kept.
 - Signal just after the main peak counts as main peak up to the size of the ladder tail (7 % of the peak).
 - A trace with a curved or stepped baseline cannot be described by one straight line. It is marked "Check".
+- The input is ProSize's export, which already has ProSize's own baseline taken off. With "baseline valley to
+  valley" on, ProSize removes part of a fragment smear, differently from well to well.
+- The background value (2.8 RFU) was measured on one instrument and on exports smoothed by ProSize.
+- Weak samples are corrected on average only: single wells differ, as the low-signal check reports.
 - Sizes above the top ladder size are extrapolated by ProSize. The analysis itself does not depend on them.
 - circRNA: the tool cannot tell which peak is the circular form. The user picks the main peak.
 - Exports with time on the x-axis are not analysed.
@@ -162,7 +218,8 @@ To open the page locally, start a web server in the repository root (`python3 -m
 
 ## Versions
 
-The version number is `VERSION` in `cge_core.py`. The first two numbers name the method (0.2); the third number
+The version number is `VERSION` in `cge_core.py`. The first two numbers name the method (0.3 since 5 December
+2026: baseline raised to the middle of the background, new low-signal check; 0.2 before); the third number
 changes when only the page changes (0.2.1: what the plot shows, ProSize peaks, peak names and colours, Excel
 and TIFF downloads; 0.2.2: picture resolution of the plot download, compressed TIFF; 0.2.3: PNG at 200 dpi as the
 standard picture; 0.2.4: plot download as SVG). It is shown on the page and written to every exported table.

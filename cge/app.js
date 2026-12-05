@@ -6,8 +6,8 @@
 
 (() => {
   const PYODIDE_URL = "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/";
-  const ASSETS = "0.2.4";      // added to the addresses of worker.js and cge_core.py, so that a browser never mixes versions
-  const SETTINGS_KEY = "cge-settings-v2";   // a new key with each new standard method: saved settings start from the standard again
+  const ASSETS = "0.3.0";      // added to the addresses of worker.js and cge_core.py, so that a browser never mixes versions
+  const SETTINGS_KEY = "cge-settings-v3";   // a new key with each new standard method: saved settings start from the standard again
   const DOWNLOADS_KEY = "cge-downloads-v3";   // file formats and picture resolution of the downloads
   const REPLICATE_LIMIT = 5;                  // wells with the same name that differ by more than this many points are marked
   const SVG_NS = "http://www.w3.org/2000/svg";
@@ -459,6 +459,19 @@
   function prosizePeaks(file, trace) {
     const well = file.prosize && file.prosize.wells[trace.well];
     return well ? well.peaks.filter((p) => !p.marker) : null;
+  }
+
+  /* ProSize's peak table in three numbers: its peak at the main peak, and the peaks shorter and longer than it
+     (percent of all its peaks). ProSize counts the peaks it marks, not the signal between them. */
+  function prosizeSummary(file, trace, result) {
+    const peaks = (prosizePeaks(file, trace) || []).filter((p) => p.percent !== null && p.size_nt !== null);
+    if (!peaks.length || !isFitted(result)) return null;
+    const size = result.main_size_nt;
+    const around = peaks.filter((p) => p.from_nt !== null && p.from_nt <= size && size <= p.to_nt);
+    const main = (around.length ? around : peaks).reduce((best, p) => (Math.abs(p.size_nt - size) < Math.abs(best.size_nt - size) ? p : best));
+    if (Math.abs(main.size_nt - size) > 0.15 * size) return null;        // ProSize has no peak where the main peak is
+    const share = (list) => list.reduce((total, p) => total + p.percent, 0);
+    return { main: main.percent, shorter: share(peaks.filter((p) => p.size_nt < main.size_nt)), longer: share(peaks.filter((p) => p.size_nt > main.size_nt)) };
   }
 
   /* What the plot shows, as a list for the legend. */
@@ -1123,6 +1136,11 @@
         el("td", { class: "num", text: fmtSize(p.rfu) }),
         el("td", { class: "num strong", text: fmtPercent(p.percent) })));
     }
+    const summary = prosizeSummary(file, trace, result);
+    $("prosize-summary").textContent = summary
+      ? "In ProSize's peak table the main peak has " + fmtPercent(summary.main) + " %, the shorter peaks " + fmtPercent(summary.shorter) + " % and the longer peaks " +
+        fmtPercent(summary.longer) + " %. All but the shorter peaks: " + fmtPercent(100 - summary.shorter) + " %."
+      : "";
   }
 
   /* The small sample of a legend item, for the page. */
@@ -1166,7 +1184,8 @@
     const header = ["file", "well", "sample", "rna_type", "rna_type_from", "main_peak_nt", "integrity_percent", "other_peaks_percent",
       "not_fitted_percent", "main_peak_height_rfu", "main_peak_fwhm_nt", "number_of_peaks", "peaks",
       "window_from_nt", "window_to_nt", "baseline_left_nt", "baseline_right_nt", "baseline_left_rfu", "baseline_right_rfu",
-      "fit_r2", "baseline_check_percent", "status", "notes", "replicate_wells", "replicate_mean_percent", "replicate_sd_percent",
+      "fit_r2", "baseline_check_percent", "background_plus_minus_points", "status", "notes", "replicate_wells", "replicate_mean_percent", "replicate_sd_percent",
+      "prosize_main_peak_percent", "prosize_shorter_peaks_percent", "prosize_longer_peaks_percent",
       "method", "changed_by_user", "tool_version"];
     const rows = [header];
     const method = changedSettings().length ? "custom settings" : "standard";
@@ -1179,6 +1198,7 @@
         const names = fitted ? describePeaks(file, trace.column, r) : [];
         const group = groups.find((g) => g.file === file && g.members.some((m) => m.trace.column === trace.column));
         const from = !fitted ? "" : (o && o.rna_type) ? "set for this sample" : state.settings.rna_type !== "auto" ? "set for all samples" : "guessed";
+        const prosize = prosizeSummary(file, trace, r);
         rows.push([
           file.name, trace.well, trace.sample, fitted ? r.rna_type : "", from,
           fitted ? rounded(r.main_size_nt, 0) : "", fitted ? rounded(r.integrity_percent, 2) : "",
@@ -1189,10 +1209,11 @@
           fitted ? rounded(r.window_nt[0], 0) : "", fitted ? rounded(r.window_nt[1], 0) : "",
           fitted ? rounded(r.baseline_nt[0], 0) : "", fitted ? rounded(r.baseline_nt[1], 0) : "",
           fitted ? rounded(r.baseline_rfu[0], 2) : "", fitted ? rounded(r.baseline_rfu[1], 2) : "",
-          fitted ? rounded(r.fit_r2, 3) : "", fitted ? rounded(r.baseline_doubt_percent, 1) : "",
+          fitted ? rounded(r.fit_r2, 3) : "", fitted ? rounded(r.baseline_doubt_percent, 1) : "", fitted ? rounded(r.background_points, 1) : "",
           (STATUS[r.status] || STATUS.skipped).label,
           fitted ? r.flags.join("; ") : (r.message || ""),
           group ? group.wells : "", group && group.samePeak ? rounded(group.mean, 2) : "", group && group.samePeak ? rounded(group.sd, 2) : "",
+          prosize ? rounded(prosize.main, 1) : "", prosize ? rounded(prosize.shorter, 1) : "", prosize ? rounded(prosize.longer, 1) : "",
           fitted ? method : "", o ? Object.keys(o).join("; ") : "",
           state.info.version,
         ]);

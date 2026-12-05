@@ -410,3 +410,4 @@ body.busy .cge-panes { opacity: 0.6; }
   .report-plots figure { margin: 0; break-inside: avoid; }
   .report-plots svg { width: 100%; height: auto; }
 }
+.prosize-summary { margin: 0.5rem 0 0.2rem; font-size: 0.9rem; }
