@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import cge_core as cc
 
 
-def known_integrity(size, peak_size, height, sigma, smear, tail=True):
+def known_integrity(size, peak_size, height, sigma, smear, tail=True, axis="size"):
     """Share of the area in the window that belongs to a peak of known height and width."""
     u = np.arange(len(size), dtype=float)
     marker = cc.gaussian(u, 2500.0, cc.index_of_size(size, 15.0), 3.0)
@@ -18,7 +18,8 @@ def known_integrity(size, peak_size, height, sigma, smear, tail=True):
     everything = cc.demo_trace(size, [(peak_size, height, sigma)], smear, background=0.0, noise=0.0, tail=tail) - marker
     lo = int(np.searchsorted(size, 100.0))
     hi = int(math.floor(cc.index_of_size(size, 1.175 * peak_size)))
-    return 100.0 * float(np.trapezoid(peak[lo:hi + 1])) / float(np.trapezoid(everything[lo:hi + 1]))
+    step = np.gradient(size) if axis == "size" else np.ones(len(size))      # nt per data point
+    return 100.0 * float(np.trapezoid((peak * step)[lo:hi + 1])) / float(np.trapezoid((everything * step)[lo:hi + 1]))
 
 
 def check(condition, message):
@@ -45,10 +46,11 @@ def main():
     # so that the true share is known exactly)
     for peak_size, smear in ((1040, (300, 850, 260)), (4300, (900, 3700, 500)), (9500, (800, 8300, 1100))):
         y = cc.demo_trace(size, [(peak_size, 4000, 6.0)], smear, seed=2)
-        expected = known_integrity(size, peak_size, 4000, 6.0, smear)
-        r = cc.analyse_trace(size, y)
-        check(abs(r["integrity_percent"] - expected) < 3,
-              "peak at %d nt with a smear reads %.1f %% (expected %.1f)" % (peak_size, r["integrity_percent"], expected))
+        for axis in ("size", "time"):
+            expected = known_integrity(size, peak_size, 4000, 6.0, smear, axis=axis)
+            r = cc.analyse_trace(size, y, {"area_axis": axis})
+            check(abs(r["integrity_percent"] - expected) < 3,
+                  "peak at %d nt with a smear, areas over %s, reads %.1f %% (expected %.1f)" % (peak_size, axis, r["integrity_percent"], expected))
 
     # the measured height is kept
     y = cc.demo_trace(size, [(1040, 5000, 5.0)], (300, 1000, 260), seed=3)
@@ -71,10 +73,10 @@ def main():
             runs = [cc.analyse_trace(size, cc.demo_trace(size, [(peak_size, height, sigma)], None, seed=s), {"rna_type": kind}) for s in range(40)]
             middle = float(np.median([r["integrity_percent"] for r in runs]))
             check(abs(middle - 100) < 2.5, "clean %s peak of %d RFU at %d nt reads %.1f %% (middle of 40 wells)" % (kind, height, peak_size, middle))
-    weak = cc.analyse_trace(size, cc.demo_trace(size, [(1040, 600, 5.0)], None, seed=1))
+    weak = cc.analyse_trace(size, cc.demo_trace(size, [(1040, 300, 5.0)], None, seed=1))
     strong = cc.analyse_trace(size, cc.demo_trace(size, [(1040, 6000, 5.0)], None, seed=1))
     check(weak["background_points"] > 5 > 1 > strong["background_points"] and any("low signal" in f for f in weak["flags"]) and strong["status"] == "ok",
-          "the background can move a 600 RFU peak by %.1f points (flagged) and a 6,000 RFU peak by %.1f" % (weak["background_points"], strong["background_points"]))
+          "the background can move a 300 RFU peak by %.1f points (flagged) and a 6,000 RFU peak by %.1f" % (weak["background_points"], strong["background_points"]))
     # where ProSize has set the signal to exactly zero, no background is left and none is taken off
     y = cc.demo_trace(size, [(1040, 1200, 5.0)], None, seed=1, background=0.0, noise=0.0)
     check(abs(cc.analyse_trace(size, y)["integrity_percent"] - 100) < 1,
@@ -87,7 +89,7 @@ def main():
 
     # overlapping peaks are separated
     y = cc.demo_trace(size, [(1520, 6000, 4.5), (1750, 3000, 4.5)], None, seed=4)
-    r = cc.analyse_trace(size, y, {"rna_type": "circRNA"})
+    r = cc.analyse_trace(size, y, {"rna_type": "circRNA", "area_axis": "time"})      # equal widths in time: the areas are 2 to 1
     shares = sorted(p["percent_of_total"] for p in r["peaks"])
     check(len(r["peaks"]) == 2 and abs(shares[1] - 66.7) < 3 and abs(shares[0] - 33.3) < 3,
           "two overlapping peaks read %.1f %% and %.1f %% (expected 66.7 and 33.3)" % (shares[1], shares[0]))

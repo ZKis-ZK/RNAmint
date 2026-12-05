@@ -6,8 +6,8 @@
 
 (() => {
   const PYODIDE_URL = "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/";
-  const ASSETS = "0.3.0";      // added to the addresses of worker.js and cge_core.py, so that a browser never mixes versions
-  const SETTINGS_KEY = "cge-settings-v3";   // a new key with each new standard method: saved settings start from the standard again
+  const ASSETS = "0.4.0";      // added to the addresses of worker.js and cge_core.py, so that a browser never mixes versions
+  const SETTINGS_KEY = "cge-settings-v4";   // a new key with each new standard method: saved settings start from the standard again
   const DOWNLOADS_KEY = "cge-downloads-v3";   // file formats and picture resolution of the downloads
   const REPLICATE_LIMIT = 5;                  // wells with the same name that differ by more than this many points are marked
   const SVG_NS = "http://www.w3.org/2000/svg";
@@ -20,6 +20,13 @@
   // One colour for each fitted peak: the main peak is always the first, the others follow in order of size.
   const PEAK_COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"];
   const PEAK_NAMES = ["Main peak", "Full-length RNA", "Circular RNA", "Linear precursor", "Nicked RNA", "Fragment", "Shoulder", "Aggregate"];
+  // What "integrity" means. The first two are calculated from the trace; the third is read from ProSize's peak table.
+  const DEFINITIONS = {
+    size: "main peak ÷ all signal in the window, areas over size (as in the RNAbox manuscript)",
+    time: "main peak ÷ all signal in the window, areas over migration time",
+    prosize: "from ProSize's peak table: 100 % − the peaks shorter than the main peak",
+  };
+  const NO_TABLE = "no ProSize peak table for this well: add the Peak Table file of the run, or choose another integrity definition";
   const RESULT_FORMATS = { xlsx: "Excel (.xlsx)", csv: "CSV (.csv)" };
   const IMAGE_FORMATS = { png: "PNG (.png)", jpeg: "JPEG (.jpg)", tiff: "TIFF (.tiff)", svg: "SVG (.svg)" };
   const IMAGE_DPI = [100, 200, 300, 400, 500, 600, 800, 1000, 1200];
@@ -163,7 +170,7 @@
     const d = state.info.defaults;
     return {
       rna_type: "auto", window_lower: null, window_upper: null, fit_neighbours: d.fit_neighbours,
-      peak_prominence: d.peak_prominence, fit_level: d.fit_level, peak_tail: d.peak_tail, area_axis: d.area_axis,
+      peak_prominence: d.peak_prominence, fit_level: d.fit_level, peak_tail: d.peak_tail, definition: d.area_axis,
       min_size_nt: d.min_size_nt, min_peak_rfu: d.min_peak_rfu,
     };
   }
@@ -200,7 +207,7 @@
     $("set-prominence").value = s.peak_prominence;
     $("set-fit-level").value = s.fit_level;
     $("set-peak-shape").value = s.peak_tail ? "tail" : "gaussian";
-    $("set-area-axis").value = s.area_axis;
+    $("set-definition").value = s.definition in DEFINITIONS ? s.definition : defaultSettings().definition;
     $("set-min-size").value = s.min_size_nt;
     $("set-min-peak").value = s.min_peak_rfu;
     markChangedSettings();
@@ -222,7 +229,7 @@
       peak_prominence: number("set-prominence", d.peak_prominence, 1, 50),
       fit_level: number("set-fit-level", d.fit_level, 20, 90),
       peak_tail: $("set-peak-shape").value !== "gaussian",
-      area_axis: $("set-area-axis").value,
+      definition: $("set-definition").value,
       min_size_nt: number("set-min-size", d.min_size_nt, 0, 1000),
       min_peak_rfu: number("set-min-peak", d.min_peak_rfu, 0, 100000),
     };
@@ -317,6 +324,7 @@
       const candidates = sameRun.length ? sameRun : state.files.filter(fits);
       if (candidates.length !== 1) return true;
       candidates[0].prosize = table;
+      applyDefinition(candidates[0]);
       if (table.notice) table.notice.remove();
       attached++;
       return false;
@@ -324,14 +332,40 @@
     return attached;
   }
 
+  /* The settings as the analysis takes them: the integrity definition sets the axis that areas are taken over. */
+  function analysisSettings() {
+    const { definition, ...rest } = state.settings;
+    return { ...rest, area_axis: definition === "time" ? "time" : "size" };
+  }
+
+  /* The integrity by the chosen definition. With "prosize" it is read from ProSize's peak table (100 % minus the
+     peaks shorter than the main peak); a well without a peak table has no value then. */
+  function applyDefinition(file) {
+    for (const trace of file.traces) {
+      const r = file.results.get(trace.column);
+      if (!isFitted(r)) continue;
+      if (r.fitted === undefined) r.fitted = { integrity: r.integrity_percent, flags: r.flags.length };
+      r.flags = r.flags.filter((flag) => flag !== NO_TABLE);
+      r.integrity_percent = r.fitted.integrity;
+      if (state.settings.definition === "prosize") {
+        const table = prosizeSummary(file, trace, r);
+        r.integrity_percent = table ? 100 - table.shorter : null;
+        if (!table) r.flags.push(NO_TABLE);
+      }
+      r.status = r.flags.length ? "flagged" : "ok";
+    }
+  }
+
   async function analyseFile(file) {
-    const results = await call("analyse", { fileId: file.id, settings: state.settings, overrides: state.overrides[file.id] || {} });
+    const results = await call("analyse", { fileId: file.id, settings: analysisSettings(), overrides: state.overrides[file.id] || {} });
     file.results = new Map(results.map((r) => [r.column, r]));
+    applyDefinition(file);
   }
 
   async function analyseOne(file, column) {
-    const results = await call("analyse", { fileId: file.id, settings: state.settings, overrides: state.overrides[file.id] || {}, column });
+    const results = await call("analyse", { fileId: file.id, settings: analysisSettings(), overrides: state.overrides[file.id] || {}, column });
     for (const r of results) file.results.set(r.column, r);
+    applyDefinition(file);
   }
 
   async function reanalyseAll() {
@@ -1049,8 +1083,9 @@
       const chosen = (o && o.rna_type) || state.settings.rna_type !== "auto";
       $("detail-sub").textContent = result.rna_type + " · main peak at " + fmtSize(result.main_size_nt) + " nt · " +
         (chosen ? "RNA type set by you" : "RNA type guessed: " + result.type_reason);
-      $("detail-value").textContent = fmtPercent(result.integrity_percent) + " %";
-      $("detail-value-label").textContent = result.rna_type === "circRNA" ? "main peak (share of total)" : "integrity";
+      $("detail-value").textContent = result.integrity_percent === null ? "–" : fmtPercent(result.integrity_percent) + " %";
+      $("detail-value-label").textContent = state.settings.definition === "prosize" ? "integrity (ProSize peak table)"
+        : result.rna_type === "circRNA" ? "main peak (share of total)" : "integrity";
       for (const flag of result.flags) {
         flags.append(el("p", { class: "flag" }, el("span", { class: "chip-symbol", "aria-hidden": "true", text: "!" }), "Check: " + flag + "."));
       }
@@ -1181,7 +1216,7 @@
 
   /* One row for each sample: the table of the CSV file and the first sheet of the Excel file. */
   function resultRows() {
-    const header = ["file", "well", "sample", "rna_type", "rna_type_from", "main_peak_nt", "integrity_percent", "other_peaks_percent",
+    const header = ["file", "well", "sample", "rna_type", "rna_type_from", "main_peak_nt", "integrity_percent", "integrity_definition", "other_peaks_percent",
       "not_fitted_percent", "main_peak_height_rfu", "main_peak_fwhm_nt", "number_of_peaks", "peaks",
       "window_from_nt", "window_to_nt", "baseline_left_nt", "baseline_right_nt", "baseline_left_rfu", "baseline_right_rfu",
       "fit_r2", "baseline_check_percent", "background_plus_minus_points", "status", "notes", "replicate_wells", "replicate_mean_percent", "replicate_sd_percent",
@@ -1201,7 +1236,7 @@
         const prosize = prosizeSummary(file, trace, r);
         rows.push([
           file.name, trace.well, trace.sample, fitted ? r.rna_type : "", from,
-          fitted ? rounded(r.main_size_nt, 0) : "", fitted ? rounded(r.integrity_percent, 2) : "",
+          fitted ? rounded(r.main_size_nt, 0) : "", fitted ? rounded(r.integrity_percent, 2) : "", fitted ? DEFINITIONS[state.settings.definition] : "",
           fitted ? rounded(r.other_peaks_percent, 2) : "", fitted ? rounded(r.unassigned_percent, 2) : "",
           fitted ? rounded(r.main_height_rfu, 1) : "", fitted ? rounded(r.main_fwhm_nt, 1) : "",
           fitted ? r.peaks.length : "",
@@ -1389,7 +1424,7 @@
       "peaks from " + s.peak_prominence + " % of the main peak",
       "width fitted above " + s.fit_level + " % of the peak height",
       s.peak_tail ? "peaks with the tail of a single RNA species" : "Gaussian peaks without a tail",
-      "areas over " + (s.area_axis === "size" ? "size (nt)" : "migration time"),
+      "integrity: " + DEFINITIONS[s.definition],
       s.min_size_nt ? "sizes below " + s.min_size_nt + " nt ignored" : null,
       "no peak below " + s.min_peak_rfu + " RFU",
     ].filter(Boolean).join("; ") + ".";
@@ -1659,7 +1694,7 @@
     window.addEventListener("drop", (event) => handleFiles(event.dataTransfer && event.dataTransfer.files));
 
     $("type-all").addEventListener("change", settingsChanged);
-    for (const id of ["set-window-lower", "set-window-upper", "set-neighbours", "set-prominence", "set-fit-level", "set-peak-shape", "set-area-axis", "set-min-size", "set-min-peak"]) {
+    for (const id of ["set-window-lower", "set-window-upper", "set-neighbours", "set-prominence", "set-fit-level", "set-peak-shape", "set-definition", "set-min-size", "set-min-peak"]) {
       $(id).addEventListener("change", settingsChanged);
     }
     $("settings-panel").addEventListener("submit", (event) => event.preventDefault());

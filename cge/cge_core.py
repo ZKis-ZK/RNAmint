@@ -30,7 +30,10 @@ Method, for each trace:
      after subtracting the others, and this is repeated until the result is
      stable (deconvolution of overlapping peaks).
   7. Integrity (%) = area of the main peak / total area of the
-     baseline-corrected signal in the window x 100.
+     baseline-corrected signal in the window x 100. Areas are taken over size
+     (nt), as in the RNAbox manuscript; with the setting area_axis = "time"
+     they are taken over migration time, which weighs each fragment by its
+     mass as ProSize's concentrations do.
   8. Fixed quality checks flag the traces that need a look.
 
 Copyright (c) 2026 The University of Sheffield. MIT licence (see LICENSE).
@@ -44,7 +47,7 @@ import re
 
 import numpy as np
 
-VERSION = "0.3.0"      # first two numbers: the method; third number: page features only
+VERSION = "0.4.0"      # first two numbers: the method; third number: page features only
 
 RNA_TYPES = ("mRNA", "saRNA", "circRNA")
 
@@ -60,7 +63,7 @@ DEFAULT_SETTINGS = {
     "rna_type": "auto",          # "auto", "mRNA", "saRNA" or "circRNA"
     "window_lower": None,        # multiple of P; None = preset of the RNA type
     "window_upper": None,        # multiple of P; None = preset of the RNA type
-    "area_axis": "time",         # "time": areas over migration time (data points); "size": areas over size (nt)
+    "area_axis": "size",         # "size": areas over size (nt), as in the RNAbox manuscript; "time": over migration time (data points)
     "fit_neighbours": True,      # fit the other peaks in the window as well
     "peak_prominence": 5.0,      # a peak counts if it stands out by this % of the main peak
     "fit_level": 40.0,           # the width is fitted to the part of the peak above this % of its height

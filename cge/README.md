@@ -18,6 +18,8 @@ fit is drawn over the measured trace, so the user can check it and correct it.
   each peak; the shaded area is the signal between the limits, above a line that joins the trace at the limits
   (ProSize's own baseline is not in its export). The three layouts of the peak table that occur in the
   Sheffield archive are read (526 of 526 files).
+- **Integrity definition.** Main peak with areas over size (standard, as in the RNAbox manuscript), main peak
+  with areas over migration time, or the value from ProSize's peak table.
 - **ProSize's peak table in three shares.** With the peak table loaded, the page and the downloaded results give
   ProSize's main peak, the peaks shorter than it and the peaks longer than it (percent of all its peaks).
 - **Names and colours of peaks.** Each fitted peak has its own colour (the main peak is always the first colour,
@@ -49,7 +51,7 @@ cdn.jsdelivr.net) and blocks it from sending data to any other address. The page
 | `tests/test_cge_core.py` | Checks of the analysis on artificial traces |
 | `LICENSE` | MIT licence |
 
-## Method (standard method, version 0.3.0)
+## Method (standard method, version 0.4.0)
 
 Every trace is analysed with the same fixed rules. The numbers that define the method are constants at the top
 of `cge_core.py`. A user who changes a setting gets results marked "custom settings" on the page, in the CSV
@@ -82,7 +84,7 @@ For each trace:
    peaks leave over, and are fitted without changing the peaks already fitted. Humps more than 3 times wider
    than the main peak are fragment smear: they are not fitted and stay in the total area.
 7. **Integrity (%)** = area of the main peak ÷ total area of the baseline-corrected signal in the window × 100.
-   Areas are taken over migration time.
+   Areas are taken over size (nt), as in the RNAbox manuscript (see "Integrity definitions" below).
 
 ### Quality checks
 
@@ -90,7 +92,7 @@ The same checks are made on every trace. A trace that fails one is marked "Check
 
 | Check | Rule |
 |---|---|
-| Low signal | the background differs from well to well by about 2 RFU; flagged if this can move the integrity by more than 5 points (integrity × 2 RFU × the points of the window ÷ the total area). The number is given for every sample in the downloaded results |
+| Low signal | the background differs from well to well by about 2 RFU (per data point); flagged if this can move the integrity by more than 5 points (integrity × 2 RFU × the points of the window ÷ the total area). The number is given for every sample in the downloaded results |
 | Detector overloaded | 60,000 RFU or more at the main peak (the detector stops near 63,500 RFU) |
 | Baseline not straight | the baseline is drawn a second way, touching the trace on both sides of the main peak; flagged if the total area changes by more than 10 % |
 | Fit does not follow the peak | R² below 0.90 between the fitted peaks and the trace within ± 2 widths of the main peak |
@@ -122,7 +124,43 @@ The user can set the type for one sample or for all samples.
 - **Robustness.** All 5,569 traces of the 465 size-axis exports in the archive are processed without error
   (3,910 pass the checks, 605 are marked "Check", 583 have no peak, 471 are ladders).
 
+### Integrity definitions (version 0.4.0)
+
+The definition is a setting ("Integrity is"). The first is the standard; results with another one are marked
+"custom settings".
+
+| Definition | What it is | 38 traces of a 930-nt mRNA: mean | Two wells from one tube differ by (mean / largest) |
+|---|---|---|---|
+| Main peak, areas over size (standard) | fitted main peak ÷ all signal in the window, integrated over size (nt). The definition of the RNAbox manuscript (Section 2.4.2) | 88.8 % | 1.6 / 4.5 points |
+| Main peak, areas over migration time | the same, integrated over migration time (the standard of 0.1 to 0.3) | 81.7 % | 2.8 / 7.7 points |
+| ProSize peak table, without shorter peaks | 100 % − relative concentration of all peaks shorter than the main peak, read from the Peak Table file; no value without it | 91.9 % | 2.8 / 8.6 points |
+| For comparison: the manuscript's own Gaussian fit | deposited values / the method rebuilt from the manuscript's Methods text | 89.1 % / 89.0 % | 2.0 / 6.5 and 1.7 / 4.1 points |
+
+- **The axis was the whole difference.** With areas over size the tool agrees with the manuscript's values
+  (mean difference −0.2 points, RMS 1.7). The window, the baseline and the peak model differ from the
+  manuscript's (window from the lower marker instead of 0.285 × the main-peak size, touching-line baseline,
+  height-kept peak with a tail), and change the mean by less than a point.
+- **What the axis does.** The export is evenly spaced in migration time, and short RNA runs close together in
+  size: near 150 nt a data point covers 0.7 nt, near 1,000 nt about 6 nt. Over size, a fragment of 150 nt
+  therefore counts about 9 times less against a 1,000-nt main peak than over time. Over time each fragment
+  counts by its mass, which is what ProSize's concentrations report (see the archive checks above). Small
+  fragments are still inside the window with both axes.
+- **Repeats agree better over size**, because the signal far below the main peak, where the background and
+  ProSize's own baseline differ from well to well, counts less. In the archive, wells with the same name on
+  one plate (452 groups above 1,000 RFU) have a range of 1.0 points (median; 5.8 at the 90th percentile) over
+  size and 1.2 (7.2) over time; for saRNA 1.8 against 2.9.
+- **Archive, over size minus over time** (4,510 traces, medians): mRNA of 600 to 1,500 nt +3.0 points, 1,500 to
+  3,000 nt +5.0, 3,000 to 6,000 nt +6.6, saRNA +5.9 (a tenth of the saRNA traces rise by 29 points or more),
+  circRNA of 1,500 to 3,000 nt −2.4.
+- **Above the ladder.** Sizes above 6,000 nt are extrapolated by ProSize. Over size, the result for saRNA
+  depends on that extrapolation; over time it does not.
+- A clean artificial peak on the archive's blank traces reads 99.8 to 100.5 % at every height from 300 to
+  10,000 RFU with the standard definition.
+
 ### The background of the instrument (version 0.3.0)
+
+(The numbers of this section were measured with areas over migration time, the standard of 0.3.)
+
 
 Blank wells are not flat. In 323 blank wells of 119 plates the exported signal ripples slowly by a few RFU.
 A line that touches such a trace from below leaves an area above it: 2.8 RFU per data point on average (median;
@@ -150,25 +188,26 @@ For the 38 mRNA traces of the RNAbox integrated runs (a 930-nt mRNA, 19 samples)
 each pair of wells was filled from the same tube. They are technical replicates, so their differences measure
 the method and the instrument, not the samples.
 
-| | This tool 0.2 | This tool 0.3.0 | ProSize peak tables | Gaussian fit of the manuscript |
-|---|---|---|---|---|
-| Mean integrity | 80.4 % | 81.7 % | 91.9 % | 89.1 % |
-| Difference within a pair, mean / median / largest | 2.7 / 2.4 / 9.4 points | 2.8 / 2.5 / 7.7 points | 2.8 / 2.2 / 8.6 points | 2.0 / 1.4 / 6.5 points |
-| Change of the result with the peak height, within pairs | +2.9 points per e-fold | +1.6 | −1.0 | +1.3 |
+| | This tool 0.2 | 0.3.0 | 0.4.0 | ProSize peak tables | Gaussian fit of the manuscript |
+|---|---|---|---|---|---|
+| Mean integrity | 80.4 % | 81.7 % | 88.8 % | 91.9 % | 89.1 % |
+| Difference within a pair, mean / median / largest | 2.7 / 2.4 / 9.4 points | 2.8 / 2.5 / 7.7 | 1.6 / 1.3 / 4.5 | 2.8 / 2.2 / 8.6 | 2.0 / 1.4 / 6.5 |
+| Change of the result with the peak height, within pairs | +2.9 points per e-fold | +1.6 | +0.9 | −1.0 | +1.3 |
 
 - **The ProSize values** are 100 % minus the relative concentration of all peaks shorter than the main peak in
   the peak table, after peaks that ProSize had missed were added by hand. All 38 values are reproduced from the
   peak tables to 0.2 points. The page now shows these shares when the peak table is loaded.
-- **Why this tool reads about 10 points lower.** ProSize integrates each marked peak above a line from valley to
+- **Why 0.2 and 0.3 read about 10 points lower than ProSize.** ProSize integrates each marked peak above a line from valley to
   valley, so signal between the peaks is not counted, and peaks longer than the main peak count as intact RNA.
-  This tool counts all signal in the window (13 to 28 % of it lies outside the fitted peaks in these traces) and
-  counts only the part of the main peak that has the shape of a single RNA species.
-- **The replicates do not agree better than with ProSize.** Part of the difference is in the export: with
+  This tool counts all signal in the window (over migration time, 13 to 28 % of it lies outside the fitted
+  peaks in these traces) and counts only the part of the main peak that has the shape of a single RNA species.
+- **With areas over migration time the replicates do not agree better than with ProSize.** Part of the difference is in the export: with
   "baseline valley to valley" switched on, ProSize sets stretches of the trace to zero, at different places in
   the two wells of a pair. The well with more zeroed points before the main peak reads higher (correlation 0.6
   within pairs). The tool cannot undo this. Most of the difference between replicates comes from the smear far
   below the main peak: with the window starting at half the main-peak size the mean difference is 1.7 points.
-- The code of the manuscript's Gaussian fit was not available, so its numbers could not be reproduced.
+- The manuscript's Gaussian method, rebuilt from its Methods text, gives 89.0 % on these traces (RMS 0.6 points
+  from the deposited values). It integrates over size; that is the difference from 0.2 and 0.3.
 
 ### Version 0.2.0 compared with 0.1.0
 
@@ -200,7 +239,9 @@ ProSize values" above for what was learnt about them later.
   valley" on, ProSize removes part of a fragment smear, differently from well to well.
 - The background value (2.8 RFU) was measured on one instrument and on exports smoothed by ProSize.
 - Weak samples are corrected on average only: single wells differ, as the low-signal check reports.
-- Sizes above the top ladder size are extrapolated by ProSize. The analysis itself does not depend on them.
+- Sizes above the top ladder size (6,000 nt) are extrapolated by ProSize. The peak fitting does not depend on
+  them, but areas over size do: for saRNA the standard definition depends on the extrapolation.
+- Over size, short fragments count less than by their mass (see "Integrity definitions").
 - circRNA: the tool cannot tell which peak is the circular form. The user picks the main peak.
 - Exports with time on the x-axis are not analysed.
 - The checks on artificial traces use the same tail shape as the fit, so they do not test the tail constants.
@@ -218,8 +259,9 @@ To open the page locally, start a web server in the repository root (`python3 -m
 
 ## Versions
 
-The version number is `VERSION` in `cge_core.py`. The first two numbers name the method (0.3 since 5 December
-2026: baseline raised to the middle of the background, new low-signal check; 0.2 before); the third number
+The version number is `VERSION` in `cge_core.py`. The first two numbers name the method (0.4: areas over size
+as in the RNAbox manuscript, integrity definition as a setting; 0.3: baseline raised to the middle of the
+background, new low-signal check; both of 5 December 2026; 0.2 before); the third number
 changes when only the page changes (0.2.1: what the plot shows, ProSize peaks, peak names and colours, Excel
 and TIFF downloads; 0.2.2: picture resolution of the plot download, compressed TIFF; 0.2.3: PNG at 200 dpi as the
 standard picture; 0.2.4: plot download as SVG). It is shown on the page and written to every exported table.
